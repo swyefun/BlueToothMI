@@ -297,15 +297,15 @@ jobs:
         working-directory: canopus
         run: target/release/canopus doctor
 
-      - name: Fetch game data (bsvm.bin + anim resources from bsvm-data branch)
+      - name: Fetch game data (bsvm.bin + mapdata chunks from bsvm-data branch)
         run: |
           git fetch --depth=1 origin bsvm-data
           git show FETCH_HEAD:res/bsvm.bin > /tmp/bsvm.bin
-          mkdir -p /tmp/bsvm-anim
-          git ls-tree -r --name-only FETCH_HEAD -- res/anim | while read -r p; do
-            git show "FETCH_HEAD:$p" > "/tmp/bsvm-anim/${p#res/anim/}"
+          mkdir -p /tmp/bsvm-mapdata
+          git ls-tree -r --name-only FETCH_HEAD -- res/mapdata | while read -r p; do
+            git show "FETCH_HEAD:$p" > "/tmp/bsvm-mapdata/${p#res/mapdata/}"
           done
-          ls -la /tmp/bsvm.bin /tmp/bsvm-anim | head -25
+          ls -la /tmp/bsvm.bin /tmp/bsvm-mapdata | head -25
 
       - name: Build module
         working-directory: canopus/modules/bsvm
@@ -385,10 +385,12 @@ jobs:
         run: |
           python3 ../scripts/patch_installer_data.py
           cp /tmp/bsvm.bin build/installer/xiaomi-band-11/bsvm_data.bin
+          # prologue mapdata chunks (bsvm_aNN.bin) -> installer payload tree so
+          # asset_stream_write("a") streams the page-mutex mapdata to /data
+          cp /tmp/bsvm-mapdata/bsvm_a*.bin build/installer/xiaomi-band-11/
+          cp /tmp/bsvm-mapdata/bsvm_a*.bin ../module-installer-watchface-bsvm/
           cp build/installer/xiaomi-band-11/main.lua ../module-installer-watchface-bsvm/main.lua
           cp build/installer/xiaomi-band-11/bsvm_data.bin ../module-installer-watchface-bsvm/bsvm_data.bin
-          cp /tmp/bsvm-anim/* build/installer/xiaomi-band-11/
-          cp /tmp/bsvm-anim/* ../module-installer-watchface-bsvm/
 
       - name: Publish deliverables to dist-bsvm branch
         if: success()

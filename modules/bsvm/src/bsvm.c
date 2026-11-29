@@ -218,7 +218,6 @@ static uint8_t   s_anim_fh[ANIM_MAX];
 static uint8_t   s_anim_tpf[ANIM_MAX];
 static char      s_anim_pfx[ANIM_MAX][16];
 static uint8_t   s_anim_n;
-static uint8_t   s_anim_cur;       /* active index entry (not always slot 0) */
 static uint8_t   s_anim_ok;        /* index loaded and has entries */
 static uint8_t   s_anim_on;
 static uint8_t   s_anim_wait;      /* VM suspended until playback ends */
@@ -996,17 +995,10 @@ static void ui_pick_story(void)
             ((posix_close_fn)vfn(FW_POSIX_CLOSE))(fd);
             uint32_t mid = (uint32_t)(eb[0] | ((uint32_t)eb[1] << 8));
             uint32_t eid = (uint32_t)(eb[2] | ((uint32_t)eb[3] << 8));
-            /* ENTRY diagnostics: tell us whether the override file was read
-             * and whether the map page resolved / carried any TEXT. */
-            log_kv("en.mid", mid);
-            log_kv("en.eid", eid);
             uint32_t off = 0u, size = 0u;
-            int fr = find_map_page(mid, eid, &off, &size);
-            log_kv("en.find", (uint32_t)(fr + 2));
-            log_kv("en.size", size);
-            if (mid != 0xFFFFu && eid != 0xFFFFu && fr == 0 && size > 0u) {
+            if (mid != 0xFFFFu && eid != 0xFFFFu &&
+                find_map_page(mid, eid, &off, &size) == 0 && size > 0u) {
                 uint32_t t = story_dry_run(off, off + size, 2000u);
-                log_kv("en.text", t);
                 if (t > 0u) {
                     s_story_off = off;
                     s_story_end = (off + size > s_evt_len) ? s_evt_len
@@ -1853,7 +1845,6 @@ static void anim_load(void)
 {
     const struct canopus_fs_obj *fs = (s_ctx != 0) ? s_ctx->fs : 0;
     s_anim_n = 0u;
-    s_anim_cur = 0u;
     if (fs == 0 || fs->open == 0 || fs->read == 0 || fs->close == 0) return;
     int32_t fd = fs->open(s_ctx, ANIM_PATH, CANOPUS_FS_READ);
     if (fd < 0) return;
@@ -1897,10 +1888,10 @@ static void cb_anim_tick(void *arg)
     (void)arg;
     if (!s_anim_on) return;
     s_anim_tick++;
-    if (s_anim_tick < s_anim_tpf[s_anim_cur]) return;
+    if (s_anim_tick < s_anim_tpf[0]) return;
     s_anim_tick = 0u;
     s_anim_frame++;
-    if (s_anim_frame >= s_anim_nfr[s_anim_cur]) {
+    if (s_anim_frame >= s_anim_nfr[0]) {
         anim_stop();
         if (s_anim_wait) {
             s_anim_wait = 0u;
@@ -1910,8 +1901,7 @@ static void cb_anim_tick(void *arg)
     }
     char path[40] = "/data/";
     int o = 6;
-    for (int i = 0; i < 15 && s_anim_pfx[s_anim_cur][i]; i++)
-        path[o++] = s_anim_pfx[s_anim_cur][i];
+    for (int i = 0; i < 15 && s_anim_pfx[0][i]; i++) path[o++] = s_anim_pfx[0][i];
     path[o++] = (char)('0' + (s_anim_frame / 10) % 10);
     path[o++] = (char)('0' + s_anim_frame % 10);
     path[o++] = '.';
@@ -1932,7 +1922,6 @@ static int anim_start(int32_t target, uint32_t aid)
     for (; k < s_anim_n; k++)
         if (s_anim_ids[k] == (uint32_t)aid) break;
     if (k >= s_anim_n) return -1;       /* data-driven: no C-side ids */
-    s_anim_cur = (uint8_t)k;            /* playback must use the found entry */
     s_anim_frame = 0u;
     s_anim_tick = 0u;
     s_anim_on = 1u;
@@ -2322,7 +2311,6 @@ static void session_reset(void)
     s_pname[0] = '\0';
     s_ui_mode = 0;
     anim_stop();
-    s_anim_cur = 0u;
     s_anim_wait = 0u;
     fx_restore_now();
     s_fx_dark = 0u;
@@ -3368,10 +3356,13 @@ static int md_render_window(const char *out_path, int cx0, int cy0,
         if (s_md_fog_blend == 2u && s_md_fog_alpha > 0u) {
             int32_t cx2 = (int32_t)s_md_w * 128;
             int32_t cy2 = (int32_t)h * 128;
-            /* no 64-bit division: .139 zero-import target forbids
-             * __aeabi_uldivmod/ldivmod.  /16 -> >>4; sqrt returns u32. */
-            int64_t rmax2 = (((int64_t)cx2 * cx2 +
-                              (int64_t)cy2 * cy2) * 25ll) >> 4;
+            /* zero-import target forbids 64-bit division helpers, so:
+             * - /16 on a non-negative long long becomes >>4 (same value);
+             * - mask = isqrt(d2) * kmax / rmax stays in 32 bits:
+             *   isqrt <= ~8.2e4, kmax <= 253 -> product ~2.1e7 fits u32,
+             *   and 32-bit udivmod is allowed. */
+            int64_t rmax2 = ((int64_t)cx2 * cx2 +
+                             (int64_t)cy2 * cy2) * 25ll >> 4;
             int32_t rmax = (int32_t)md_isqrt(rmax2);
             int32_t kmax = (int32_t)((253u * s_md_fog_alpha) / 255u);
             if (rmax > 0 && kmax > 0) {
@@ -3382,10 +3373,9 @@ static int md_render_window(const char *out_path, int cx0, int cy0,
                         int32_t dx = (int32_t)xx * 256 - cx2;
                         int64_t d2 = (int64_t)dx * dx +
                                      (int64_t)gy * gy;
-                        /* 32-bit only: isqrt(x) ~ sqrt(dx^2+dy^2) <=
-                         * ~78600, times kmax<=253 ~ 19.9M, fits u32. */
-                        int32_t mask = (int32_t)(md_isqrt((uint64_t)d2) *
-                                        (uint32_t)kmax / (uint32_t)rmax);
+                        int32_t mask = (int32_t)(
+                            md_isqrt((uint64_t)d2) *
+                            (uint32_t)kmax / (uint32_t)rmax);
                         if (mask > kmax) mask = kmax;
                         uint32_t px = brow[xx];
                         uint32_t b = px & 0xFFu;
