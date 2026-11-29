@@ -3361,8 +3361,10 @@ static int md_render_window(const char *out_path, int cx0, int cy0,
         if (s_md_fog_blend == 2u && s_md_fog_alpha > 0u) {
             int32_t cx2 = (int32_t)s_md_w * 128;
             int32_t cy2 = (int32_t)h * 128;
-            int64_t rmax2 = ((int64_t)cx2 * cx2 +
-                             (int64_t)cy2 * cy2) * 25ll / 16ll;
+            /* no 64-bit division: .139 zero-import target forbids
+             * __aeabi_uldivmod/ldivmod.  /16 -> >>4; sqrt returns u32. */
+            int64_t rmax2 = (((int64_t)cx2 * cx2 +
+                              (int64_t)cy2 * cy2) * 25ll) >> 4;
             int32_t rmax = (int32_t)md_isqrt(rmax2);
             int32_t kmax = (int32_t)((253u * s_md_fog_alpha) / 255u);
             if (rmax > 0 && kmax > 0) {
@@ -3373,8 +3375,10 @@ static int md_render_window(const char *out_path, int cx0, int cy0,
                         int32_t dx = (int32_t)xx * 256 - cx2;
                         int64_t d2 = (int64_t)dx * dx +
                                      (int64_t)gy * gy;
-                        int32_t mask =
-                            (int32_t)((int64_t)md_isqrt(d2) * kmax / rmax);
+                        /* 32-bit only: isqrt(x) ~ sqrt(dx^2+dy^2) <=
+                         * ~78600, times kmax<=253 ~ 19.9M, fits u32. */
+                        int32_t mask = (int32_t)(md_isqrt((uint64_t)d2) *
+                                        (uint32_t)kmax / (uint32_t)rmax);
                         if (mask > kmax) mask = kmax;
                         uint32_t px = brow[xx];
                         uint32_t b = px & 0xFFu;
