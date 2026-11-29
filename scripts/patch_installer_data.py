@@ -83,6 +83,11 @@ if 'data stream call' not in s:
         '    asset_stream_write("b", "/data/bsvm_seisen_mapdata.bin", 10000, "圣森地图", checkpoint)\n'
         '    asset_stream_write("g", "/data/bsvm_anim.bin", 20, "动画索引", checkpoint)\n'
         '    anim_frames_write(checkpoint)\n'
+        '    -- story entry override: Map097 EV001 (u16 LE 97 + u16 LE 1).\n'
+        '    -- Without this the VM dry-run picks the CE with most TEXT lines\n'
+        '    -- (an unrelated adult scene) instead of the prologue.\n'
+        '    write_file("/data/bsvm_entry_map.bin", string.char(0x61, 0x00, 0x01, 0x00))\n'
+        '    checkpoint("写入序章入口配置")\n'
         '    checkpoint("提交签名验证与安装请求")\n')
     assert anchor2 in s, 'submit checkpoint anchor missing'
     s = s.replace(anchor2, new2, 1)
