@@ -1,0 +1,29 @@
+./src/bsvm.c:2749:23: warning: comparison of integers of different signs: 'int' and 'unsigned int' [-Wsign-compare]
+ 2749 |     for (int i = 0; i < MD_AT_CACHE; i++) {
+      |                     ~ ^ ~~~~~~~~~~~
+./src/bsvm.c:2972:23: warning: comparison of integers of different signs: 'int' and 'unsigned int' [-Wsign-compare]
+ 2972 |     for (int i = 0; i < MD_AT_CACHE; i++) s_at_slot_blk[i] = -1;
+      |                     ~ ^ ~~~~~~~~~~~
+./src/bsvm.c:3372:46: warning: comparison of integers of different signs: 'uint32_t' (aka 'unsigned int') and 'int' [-Wsign-compare]
+ 3372 |                     for (uint32_t xx = 0; xx < s_md_w; xx++) {
+      |                                           ~~ ^ ~~~~~~
+./src/bsvm.c:89:19: warning: unused variable 'BIN_PATH_B' [-Wunused-const-variable]
+   89 | static const char BIN_PATH_B[] = "/data/canopus/bsvm/bsvm.bin";   /* legacy probe only */
+      |                   ^~~~~~~~~~
+./src/bsvm.c:104:17: warning: unused variable 's_dir_len' [-Wunused-variable]
+  104 | static uint32_t s_dir_len;
+      |                 ^~~~~~~~~
+./src/bsvm.c:425:12: warning: unused function 'last_errno' [-Wunused-function]
+  425 | static int last_errno(void)
+      |            ^~~~~~~~~~
+./src/bsvm.c:824:17: warning: unused variable 's_batch_pc' [-Wunused-variable]
+  824 | static uint32_t s_batch_pc;      /* current entry pc */
+      |                 ^~~~~~~~~~
+./src/bsvm.c:1296:13: warning: unused function 'cb_continue' [-Wunused-function]
+ 1296 | static void cb_continue(void *e)
+      |             ^~~~~~~~~~~
+8 warnings generated.
+built ./build/xiaomi-band-11-4.100.139/bsvm.elf
+sha256: 306314ca86f720064ffd8c66a12d0fe9c630bf259a4a4ff4583d8875c6ed1469
+  ERROR: undefined symbol '__aeabi_uldivmod': zero-import target forbids it
+summary: FAIL (634 sections, 707724 resident bytes, 1 undefined, 2297 relocs, 1 ctors, 0 dtors)
