@@ -81,6 +81,8 @@ if 'data stream call' not in s:
         '    asset_stream_write("f", "/data/bsvm_face.bin", 15000, "头像", checkpoint)\n'
         '    asset_stream_write("a", "/data/bsvm_mapdata.bin", 10000, "地图数据", checkpoint)\n'
         '    asset_stream_write("b", "/data/bsvm_seisen_mapdata.bin", 10000, "圣森地图", checkpoint)\n'
+        '    asset_stream_write("g", "/data/bsvm_anim.bin", 20, "动画索引", checkpoint)\n'
+        '    anim_frames_write(checkpoint)\n'
         '    checkpoint("提交签名验证与安装请求")\n')
     assert anchor2 in s, 'submit checkpoint anchor missing'
     s = s.replace(anchor2, new2, 1)
@@ -154,6 +156,40 @@ if 'asset streams' not in s:
         '    end\n')
     assert anchor1b in s, 'title stream anchor missing'
     s = s.replace(anchor1b, new1b, 1)
+
+# 2b. TRANSFORM_FX: event animation frames. The index (bsvm_g00.bin) lists
+#     each anim id / frame count / filename prefix; write every frame as its
+#     own GPU-decoder file under /data so bsvm.c can load them by name.
+if 'anim frame stream' not in s:
+    anchor1c = (
+        '        log(label .. "写入：" .. total .. " 字节")\n'
+        '        return total\n'
+        '    end\n')
+    new1c = anchor1c + (
+        '    -- TRANSFORM_FX: animation frames are individual files\n'
+        '    -- (/data/<prefix>NN.bin); the 30-byte BSAN index is the manifest.\n'
+        '    local function anim_frames_write(log)\n'
+        '        local idx = read_all(string.format("%sbsvm_g00.bin", SCRIPT_PATH))\n'
+        '        check(idx and #idx >= 6 and idx:sub(1, 4) == "BSAN", "动画索引缺失")\n'
+        '        local n = u16(idx, 4)\n'
+        '        check(n > 0 and n <= 4, "动画索引条目异常")\n'
+        '        for k = 0, n - 1 do\n'
+        '            local base = 6 + k * 24\n'
+        '            local ent = idx:sub(base + 1, base + 24)\n'
+        '            check(#ent == 24, "动画索引截断")\n'
+        '            local anim_id, nfr = u16(ent, 0), u16(ent, 2)\n'
+        '            local prefix = ent:sub(9, 24):match("^[^%z]*")\n'
+        '            check(prefix and #prefix > 0, "动画前缀为空")\n'
+        '            for i = 0, nfr - 1 do\n'
+        '                local src = read_all(string.format("%s%s%02d.bin", SCRIPT_PATH, prefix, i))\n'
+        '                check(src and #src > 0, "动画帧缺失：" .. prefix .. i)\n'
+        '                write_file("/data/" .. prefix .. string.format("%02d.bin", i), src)\n'
+        '                log("动画 " .. anim_id .. "：帧 " .. i)\n'
+        '            end\n'
+        '        end\n'
+        '    end\n')
+    assert anchor1c in s, 'anim frame anchor missing'
+    s = s.replace(anchor1c, new1c, 1)
 
 # 3. post-install recheck: size-only via seek, never load the file.
 if 'data recheck' not in s:

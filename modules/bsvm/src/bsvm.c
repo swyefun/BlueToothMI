@@ -207,6 +207,36 @@ static uint32_t s_choice_tgt[CHOICE_MAX]; /* jump target per visible row */
 static uint8_t s_choice_n;   /* rows currently on screen */
 static uint8_t s_choice_wait;/* 1 = paused, waiting for a row tap */
 
+/* TRANSFORM_FX: event animation + screen-fx state (see the anim/fx
+ * section further down for the resource layout) */
+#define ANIM_MAX    4u
+static void     *s_anim_img;
+static uint32_t  s_anim_ids[ANIM_MAX];
+static uint16_t  s_anim_nfr[ANIM_MAX];
+static uint8_t   s_anim_fw[ANIM_MAX];
+static uint8_t   s_anim_fh[ANIM_MAX];
+static uint8_t   s_anim_tpf[ANIM_MAX];
+static char      s_anim_pfx[ANIM_MAX][16];
+static uint8_t   s_anim_n;
+static uint8_t   s_anim_cur;       /* active index entry (not always slot 0) */
+static uint8_t   s_anim_ok;        /* index loaded and has entries */
+static uint8_t   s_anim_on;
+static uint8_t   s_anim_wait;      /* VM suspended until playback ends */
+static uint16_t  s_anim_frame;
+static uint8_t   s_anim_tick;
+static void     *s_anim_timer;
+static uint8_t   s_fx_dark;        /* map hidden by TONE/FLASH/FADE */
+static void     *s_fx_timer;
+static uint8_t   s_party_shown = 1u;   /* leader actor id on the map */
+static uint8_t   s_party_dirty;
+static uint8_t   s_story_map_fail;
+static void     *s_map_img;      /* composed map window (story layer) */
+static void anim_load(void);
+static int anim_start(int32_t target, uint32_t aid);
+static void fx_apply(uint8_t op, int16_t r, int16_t g, int16_t b,
+                     uint32_t dur);
+static void anim_stop(void);
+
 /* ---------------- helpers ---------------- */
 static void *vfn(uint32_t enc) { return (void *)(uintptr_t)VENA(enc); }
 
@@ -574,6 +604,7 @@ static int bsvm_load(void)
     s_total_entries = s_ce_n + s_pg_n + s_troop_pg_n;
     ld_mark(fs, 14);
     ld_mark(fs, 9);
+    anim_load();                            /* TRANSFORM_FX anim index */
     return 0;
 }
 
@@ -755,10 +786,31 @@ static int vm_step(void)
         uint32_t o = s_evt[a];
         uint32_t id = rd16(s_evt + a + 1);
         if (o == 0u && s_party_n < 8u) s_party[s_party_n++] = (uint8_t)id;
-        else if (o == 1u && s_party_n > 0u) s_party_n--;
+        else if (o == 1u) {
+            /* remove by id and close the gap: s_party[0] is the leader
+             * (RGSS Game_Party order), driving the map sprite swap */
+            for (uint32_t k = 0; k < s_party_n; k++) {
+                if (s_party[k] == (uint8_t)id) {
+                    for (uint32_t m = k; m + 1u < s_party_n; m++)
+                        s_party[m] = s_party[m + 1u];
+                    if (s_party_n > 0u) s_party_n--;
+                    break;
+                }
+            }
+        }
         else if (o == 2u) { s_party[0] = (uint8_t)id; s_party_n = 1u; }
+        {
+            uint8_t leader = (s_party_n > 0u) ? s_party[0] : 1u;
+            if (leader != s_party_shown) {
+                s_party_shown = leader;
+                s_party_dirty = 1u;   /* re-compose on the next UI slice */
+            }
+        }
         s_pc += 4;
         return 0; }
+    case 0x21: s_pc += 5; return 0;   /* ANIM (display in the UI path) */
+    case 0x22: s_pc += 12; return 0;  /* TONE */
+    case 0x23: s_pc += 12; return 0;  /* FLASH */
     case 0x1B: s_pc += 3; return 0;  /* HEAL */
     case 0x1C: s_pc += 4; return 0;  /* PIC_MOVE alt */
     default:
@@ -1089,6 +1141,7 @@ static void choice_ui(int show);        /* G0b: defined below (needs ui_show) */
 static void ui_set_choice_row(int row, const char *txt);
 static void story_face_show(const char *name);   /* S2 */
 static void story_name_start(uint32_t actor, uint32_t maxlen);
+static void story_map_refresh(void);             /* Step 1: camera re-compose */
 
 static int ui_run_until_text(void)
 {
@@ -1164,6 +1217,50 @@ static int ui_run_until_text(void)
                 story_name_start(actor, maxlen);
             }
             return 1;                           /* keyboard on screen, wait */
+        }
+        /* TRANSFER (0x11): re-compose the camera window for the new scene.
+         * The VM semantics stay untouched (vm_step still just skips it);
+         * this is a display-side hook, same callback depth, no recursion. */
+        if (op == 0x11u) story_map_refresh();
+        /* TRANSFORM_FX hooks: PARTY transform (re-compose with the new
+         * leader sprite), FADE, ANIM playback, TONE/FLASH dark-outs.
+         * Display-side only, same callback depth, no recursion. */
+        if (op == 0x19u) {
+            vm_step();
+            if (s_party_dirty) {
+                s_party_dirty = 0u;
+                story_map_refresh();
+            }
+            continue;
+        }
+        if (op == 0x0Fu) {                      /* FADE: u8 0=dark, 1=show */
+            uint8_t kind = s_evt[a];
+            s_pc += 2u;
+            if (kind == 0u) fx_apply(0x22, -255, -255, -255, 0u);
+            else fx_apply(0x22, 0, 0, 0, 0u);
+            continue;
+        }
+        if (op == 0x21u) {                      /* ANIM: i8 target, u16 id,
+                                                 * u8 wait */
+            int32_t target = (int8_t)s_evt[a];
+            uint32_t aid = rd16(s_evt + a + 1u);
+            uint8_t wait = s_evt[a + 3u];
+            s_pc += 5u;
+            if (anim_start(target, aid) == 0 && wait != 0u && s_anim_on) {
+                s_anim_wait = 1u;
+                return 1;                       /* resume from cb_anim_tick */
+            }
+            continue;
+        }
+        if (op == 0x22u || op == 0x23u) {       /* TONE / FLASH: 4x i16,
+                                                 * u16 frames, u8 wait */
+            int16_t r = (int16_t)rd16(s_evt + a);
+            int16_t g = (int16_t)rd16(s_evt + a + 2u);
+            int16_t b = (int16_t)rd16(s_evt + a + 4u);
+            uint32_t dur = rd16(s_evt + a + 8u);
+            s_pc += 12u;
+            fx_apply(op, r, g, b, dur);
+            continue;
         }
         /* reuse the VM step for all logic opcodes; it updates s_pc */
         int r = vm_step();
@@ -1734,28 +1831,243 @@ static void story_key(int n)
     }
 }
 
+/* ---------------- event animations + screen FX (TRANSFORM_FX) ----------
+ * /data/bsvm_anim.bin: 'BSAN' u16 n, then per anim {u16 id, u16 frames,
+ * u8 fw, u8 fh, u8 tpf, char prefix[16]}.  Frames are GPU-decoder BGRA
+ * files <prefix>NN.bin cycled on an LVGL image widget over the map,
+ * centred on the target (RGSS ox=oy = block centre).  Only target=-1
+ * (the player) is wired for now; other targets stay reserved.
+ * TONE/FLASH: the band has no per-pixel blend yet, so negative tone and
+ * flash are reproduced as a screen dark-out (map hidden) for the effect
+ * duration; TONE 0 and FADE-in restore the map. */
+#define ANIM_PATH   "/data/bsvm_anim.bin"
+
+static void anim_load(void)
+{
+    const struct canopus_fs_obj *fs = (s_ctx != 0) ? s_ctx->fs : 0;
+    s_anim_n = 0u;
+    s_anim_cur = 0u;
+    if (fs == 0 || fs->open == 0 || fs->read == 0 || fs->close == 0) return;
+    int32_t fd = fs->open(s_ctx, ANIM_PATH, CANOPUS_FS_READ);
+    if (fd < 0) return;
+    uint8_t hdr[6];
+    if (fs->read(s_ctx, fd, hdr, 6u) != 6 || hdr[0] != 'B' ||
+        hdr[1] != 'S' || hdr[2] != 'A' || hdr[3] != 'N') {
+        fs->close(s_ctx, fd);
+        return;
+    }
+    uint16_t n = rd16(hdr + 4);
+    if (n > ANIM_MAX) n = ANIM_MAX;
+    uint8_t ent[24];
+    for (uint16_t k = 0; k < n; k++) {
+        if (fs->read(s_ctx, fd, ent, 24u) != 24) break;
+        s_anim_ids[k] = rd16(ent);
+        s_anim_nfr[k] = rd16(ent + 2);
+        s_anim_fw[k] = ent[4];
+        s_anim_fh[k] = ent[5];
+        s_anim_tpf[k] = ent[6] ? ent[6] : 2u;
+        for (int i = 0; i < 16; i++) s_anim_pfx[k][i] = (char)ent[8 + i];
+        s_anim_pfx[k][15] = '\0';
+        s_anim_n++;
+    }
+    fs->close(s_ctx, fd);
+    s_anim_ok = (s_anim_n > 0u);
+}
+
+static void anim_stop(void)
+{
+    if (s_anim_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_anim_timer);
+        s_anim_timer = 0;
+    }
+    s_anim_on = 0u;
+    s_anim_tick = 0u;
+    obj_hide(s_anim_img);
+}
+
+static void cb_anim_tick(void *arg)
+{
+    (void)arg;
+    if (!s_anim_on) return;
+    s_anim_tick++;
+    if (s_anim_tick < s_anim_tpf[s_anim_cur]) return;
+    s_anim_tick = 0u;
+    s_anim_frame++;
+    if (s_anim_frame >= s_anim_nfr[s_anim_cur]) {
+        anim_stop();
+        if (s_anim_wait) {
+            s_anim_wait = 0u;
+            ui_run_until_text();        /* same depth as cb_choice resume */
+        }
+        return;
+    }
+    char path[40] = "/data/";
+    int o = 6;
+    for (int i = 0; i < 15 && s_anim_pfx[s_anim_cur][i]; i++)
+        path[o++] = s_anim_pfx[s_anim_cur][i];
+    path[o++] = (char)('0' + (s_anim_frame / 10) % 10);
+    path[o++] = (char)('0' + s_anim_frame % 10);
+    path[o++] = '.';
+    path[o++] = 'b';
+    path[o++] = 'i';
+    path[o++] = 'n';
+    path[o] = '\0';
+    ((void (*)(void *, const char *))(uintptr_t)VENA(FW_IMAGE_SET_SRC))(
+        s_anim_img, path);
+}
+
+static int anim_start(int32_t target, uint32_t aid)
+{
+    if (!s_anim_ok) return -1;
+    if (s_anim_n == 0u || s_anim_img == 0) return -1;
+    if (target != -1) return -1;        /* player only for now */
+    uint8_t k = 0u;
+    for (; k < s_anim_n; k++)
+        if (s_anim_ids[k] == (uint32_t)aid) break;
+    if (k >= s_anim_n) return -1;       /* data-driven: no C-side ids */
+    s_anim_cur = (uint8_t)k;            /* playback must use the found entry */
+    s_anim_frame = 0u;
+    s_anim_tick = 0u;
+    s_anim_on = 1u;
+    int32_t px = 106 - (int32_t)s_anim_fw[k] / 2;
+    int32_t py = 120 - (int32_t)s_anim_fh[k] / 2;
+    ((void (*)(void *, uint32_t, int32_t, int32_t))(uintptr_t)VENA(
+        FW_OBJ_ALIGN))(s_anim_img, ALIGN_TOP_LEFT, px, py);
+    ((void (*)(void *, int32_t, int32_t))(uintptr_t)VENA(FW_OBJ_SIZE))(
+        s_anim_img, (int32_t)s_anim_fw[k], (int32_t)s_anim_fh[k]);
+    char path[40] = "/data/";
+    int o = 6;
+    for (int i = 0; i < 15 && s_anim_pfx[k][i]; i++) path[o++] = s_anim_pfx[k][i];
+    path[o++] = '0';
+    path[o++] = '0';
+    path[o++] = '.';
+    path[o++] = 'b';
+    path[o++] = 'i';
+    path[o++] = 'n';
+    path[o] = '\0';
+    ((void (*)(void *, const char *))(uintptr_t)VENA(FW_IMAGE_SET_SRC))(
+        s_anim_img, path);
+    obj_show(s_anim_img);
+    if (s_anim_timer == 0)
+        s_anim_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
+            FW_TIMER_CREATE))(cb_anim_tick, 66u, 0);
+    return 0;
+}
+
+static void fx_restore_now(void)
+{
+    if (s_fx_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+        s_fx_timer = 0;
+    }
+    s_fx_dark = 0u;
+    if (s_story_map_fail == 0u && s_map_img != 0) obj_show(s_map_img);
+}
+
+static void cb_fx_restore(void *arg)
+{
+    (void)arg;
+    if (s_fx_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+        s_fx_timer = 0;
+    }
+    if (s_fx_dark) fx_restore_now();
+}
+
+static void fx_apply(uint8_t op, int16_t r, int16_t g, int16_t b,
+                     uint32_t dur)
+{
+    (void)op;
+    if (r < 0 || g < 0 || b < 0) {
+        /* negative tone / flash colour: dark-out for the effect duration */
+        s_fx_dark = 1u;
+        if (s_map_img != 0) obj_hide(s_map_img);
+        if (s_fx_timer != 0) {
+            ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+            s_fx_timer = 0;
+        }
+        if (dur == 0u) return;          /* hold until the next FX/FADE */
+        s_fx_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
+            FW_TIMER_CREATE))(cb_fx_restore, dur * 16u + 16u, 0);
+    } else if (s_fx_dark) {
+        fx_restore_now();
+    }
+}
+
+/* ---------------- story scene map layer (Step 1) ----------------
+ * The bytecode story page shows the same player-centred RGSS camera
+ * window as the hand-written prologue. The map widget is created FIRST
+ * (z-order: below scene/dialogue/portrait/choices). A failed compose
+ * never leaves a blank image widget: the page shows an explicit error. */
+static void story_map_init(void *root)
+{
+    s_story_map_fail = 0u;
+    if (s_map_img == 0) {
+        s_map_img = ((void *(*)(void *))(uintptr_t)VENA(FW_IMAGE_CREATE))(root);
+        if (s_map_img != 0) {
+            ((void (*)(void *, int32_t, int32_t))(uintptr_t)VENA(FW_OBJ_SIZE))(
+                s_map_img, 212, 240);
+            ((void (*)(void *, uint32_t, int32_t, int32_t))(uintptr_t)VENA(
+                FW_OBJ_ALIGN))(s_map_img, ALIGN_TOP_LEFT, 0, 0);
+        }
+    }
+    if (s_map_img == 0) { s_story_map_fail = 1u; return; }
+    int mc = map_compose();
+    if (mc != 0) {
+        log_kv("story-map", (uint32_t)(-mc));
+        log_flush();
+        s_story_map_fail = 1u;
+        obj_hide(s_map_img);
+        return;
+    }
+    ((void (*)(void *, const char *))(uintptr_t)VENA(FW_IMAGE_SET_SRC))(
+        s_map_img, MAP_PATH);
+    obj_show(s_map_img);
+}
+
+/* re-compose the camera window (called on scene changes / player moves) */
+static void story_map_refresh(void)
+{
+    if (s_story_map_fail || s_map_img == 0) return;
+    int mc = map_compose();
+    if (mc != 0) {
+        s_story_map_fail = 1u;
+        obj_hide(s_map_img);
+        return;
+    }
+    ((void (*)(void *, const char *))(uintptr_t)VENA(FW_IMAGE_SET_SRC))(
+        s_map_img, MAP_PATH);
+}
+
 static void story_start(void *root)
 {
     if (!s_ok_init || s_root == 0) return;   /* load-failed page stays */
     s_started = 1;
     s_story_on = 1;
+    story_map_init(root);                   /* map widget = bottom layer */
+    /* animation sprite layer: above the map, below the dialogue UI */
+    if (s_anim_img == 0 && s_anim_ok) {
+        s_anim_img = ((void *(*)(void *))(uintptr_t)VENA(FW_IMAGE_CREATE))(root);
+        if (s_anim_img != 0) obj_hide(s_anim_img);
+    }
     obj_hide(s_title_img);
     obj_hide(s_title_lbl);
     obj_hide(s_menu_ng);
     obj_hide(s_menu_cont);
     obj_hide(s_menu_end);
     if (s_dlg == 0) {
-        s_scene = ui_label(root, 0, 6, 212, 22, 0, s_cjk_font);
-        s_dlg = ui_label(root, 8, 40, 196, 424, 1, s_cjk_font);
+        /* map window occupies y=0..240; dialogue/portrait below it */
+        s_scene = ui_label(root, 0, 240, 212, 22, 0, s_cjk_font);
+        s_dlg = ui_label(root, 8, 262, 196, 202, 1, s_cjk_font);
         s_stface_img = ((void *(*)(void *))(uintptr_t)VENA(FW_IMAGE_CREATE))(root);
         if (s_stface_img != 0) {
             ((void (*)(void *, int32_t, int32_t))(uintptr_t)VENA(FW_OBJ_SIZE))(
                 s_stface_img, 96, 96);
             ((void (*)(void *, uint32_t, int32_t, int32_t))(uintptr_t)VENA(
-                FW_OBJ_ALIGN))(s_stface_img, ALIGN_TOP_LEFT, 112, 4);
+                FW_OBJ_ALIGN))(s_stface_img, ALIGN_TOP_LEFT, 112, 242);
             obj_hide(s_stface_img);
         }
-        s_story_lbl = ui_label(root, 0, 474, 212, 34, 0, s_cjk_font);
+        s_story_lbl = ui_label(root, 0, 466, 212, 34, 0, s_cjk_font);
         if (s_story_lbl != 0) {
             ((void (*)(void *, const char *))(uintptr_t)VENA(FW_LABEL_TEXT))(
                 s_story_lbl, "点击继续");
@@ -1790,6 +2102,14 @@ static void story_start(void *root)
     obj_show(s_scene);
     obj_show(s_dlg);
     obj_show(s_story_lbl);
+    if (s_story_map_fail) {
+        /* explicit error page: never leave a black widget / blank path */
+        ui_set_scene("BSVM MAP ERROR");
+        ui_set_dlg("地图合成失败，请重新安装表盘");
+        s_ui_mode = 3u;
+        log_flush();
+        return;
+    }
     ui_set_scene("BSVM 剧情");
     ui_set_dlg("");
     ui_pick_story();                         /* data-driven entry selection */
@@ -1994,6 +2314,13 @@ static void session_reset(void)
     s_pname_n = 0;
     s_pname[0] = '\0';
     s_ui_mode = 0;
+    anim_stop();
+    s_anim_cur = 0u;
+    s_anim_wait = 0u;
+    fx_restore_now();
+    s_fx_dark = 0u;
+    s_party_shown = 1u;
+    s_party_dirty = 0u;
     s_dwell = 0;
     s_story_ce = -1;
     s_story_lbl = 0;
@@ -2343,6 +2670,12 @@ static int16_t  s_md_npx, s_md_npy;          /* npc sprite tile, -1 = none */
 static int      s_md_fd = -1;                /* open mapdata fd */
 static int16_t  s_md_ev[64];                 /* blocking events (x,y pairs) */
 static uint16_t s_md_ev_n;
+/* v2 tail: event sprites (x,y,cell triples) + map fog parameters */
+#define MD_SPR_MAX 128u               /* largest map uses 108 sprites */
+static int16_t  s_md_spr[MD_SPR_MAX * 3u];
+static uint16_t s_md_spr_n;
+static uint8_t  s_md_fog_alpha;              /* 0 = no fog */
+static uint8_t  s_md_fog_blend;              /* 2 = subtractive vignette */
 static int      s_md_cx0;                    /* window x0 in view px */
 /* LRU autotile-block cache */
 static uint8_t  s_at_cache[MD_AT_CACHE][96u * 64u];
@@ -2436,27 +2769,73 @@ static void md_rect_blit_any(int tx, int ty, int vx0, int vy0, int vw, int vh,
 {
     /* draw a view-space sub-rect (vx0/vy0/vw/vh in view px) sampling
      * sw x sh source pixels at byte offset off inside the 64px-wide
-     * 8bpp autotile block, at half resolution. */
+     * 8bpp autotile block, at half resolution.
+     *
+     * mkxp stretches each 15x15 (+0.5 inset) quadrant rect to 16x16 on
+     * the GPU with linear filtering, which hides the quadrant seams;
+     * nearest sampling at half resolution turns them into hard white
+     * lines.  Bilinear (box) resampling reproduces the smoothed look:
+     * each output pixel blends the 4 source pixels it covers. */
     const uint8_t *base = md_at_ptr(blk);
     if (base == 0) return;
     int sx = off % 64u, sy = off / 64u;
     int bh = s_md_at_h[blk] * 32u;
     int bx = (int)(tx * (uint32_t)s_md_tile) + vx0 - s_md_cx0;
     int by0 = (int)(ty * (uint32_t)s_md_tile) + vy0 - s_md_band_y0;
+    int xa[32], xb[32], xf[32], ya[32], yb[32], yf[32];
+    if (vw > 32 || vh > 32) return;
+    for (int xx = 0; xx < vw; xx++) {
+        int p = sx + ((xx + 1) * sw * 2 + vw) / (vw * 2) - 1;
+        int i0 = p;
+        if (i0 < sx) i0 = sx;
+        if (i0 > sx + sw - 2) i0 = sx + sw - 2;
+        xa[xx] = i0;
+        xb[xx] = i0 + 1;
+        xf[xx] = ((xx + 1) * sw * 256 + vw / 2) / vw - (i0 - sx) * 256;
+        if (xf[xx] < 0) xf[xx] = 0;
+        if (xf[xx] > 256) xf[xx] = 256;
+    }
+    for (int yy = 0; yy < vh; yy++) {
+        int p = sy + ((yy + 1) * sh * 2 + vh) / (vh * 2) - 1;
+        int i0 = p;
+        if (i0 < sy) i0 = sy;
+        if (i0 > sy + sh - 2) i0 = sy + sh - 2;
+        if (i0 > bh - 2) i0 = bh - 2;
+        if (i0 < 0) i0 = 0;
+        ya[yy] = i0;
+        yb[yy] = i0 + 1;
+        yf[yy] = ((yy + 1) * sh * 256 + vh / 2) / vh - (i0 - sy) * 256;
+        if (yf[yy] < 0) yf[yy] = 0;
+        if (yf[yy] > 256) yf[yy] = 256;
+    }
     for (int yy = 0; yy < vh; yy++) {
         int r = by0 + yy;
         if (r < 0 || r >= 32) continue;
-        int syy = sy + (yy * sh) / vh;
-        if (syy >= bh) syy = bh - 1;
-        uint32_t *row = s_md_band + (uint32_t)r * s_md_w;
-        const uint8_t *src = base + (uint32_t)syy * 64u;
+        const uint8_t *rowa = base + (uint32_t)ya[yy] * 64u;
+        const uint8_t *rowb = base + (uint32_t)yb[yy] * 64u;
+        uint32_t *drow = s_md_band + (uint32_t)r * s_md_w;
+        int fy = yf[yy];
         for (int xx = 0; xx < vw; xx++) {
             int vx = bx + xx;
             if (vx < 0 || vx >= s_md_w) continue;
-            int sxx = sx + (xx * sw) / vw;
-            if (sxx >= sx + sw) sxx = sx + sw - 1;
-            uint8_t c = src[sxx];
-            if (c != 0) row[vx] = *(const uint32_t *)s_md_pal[c];
+            uint8_t ca = rowa[xa[xx]], cb = rowa[xb[xx]];
+            uint8_t cc = rowb[xa[xx]], cd = rowb[xb[xx]];
+            if (!(ca | cb | cc | cd)) continue;
+            int fx = xf[xx];
+            const uint8_t *pa = s_md_pal[ca], *pb = s_md_pal[cb];
+            const uint8_t *pc = s_md_pal[cc], *pd = s_md_pal[cd];
+            int w0 = (256 - fx) * (256 - fy);
+            int w1 = fx * (256 - fy);
+            int w2 = (256 - fx) * fy;
+            int w3 = fx * fy;
+            uint32_t px = 0xFF000000u;
+            px |= (uint32_t)(((pa[0]*w0 + pb[0]*w1 + pc[0]*w2 + pd[0]*w3)
+                              >> 16)) << 0;         /* B */
+            px |= (uint32_t)(((pa[1]*w0 + pb[1]*w1 + pc[1]*w2 + pd[1]*w3)
+                              >> 16)) << 8;         /* G */
+            px |= (uint32_t)(((pa[2]*w0 + pb[2]*w1 + pc[2]*w2 + pd[2]*w3)
+                              >> 16)) << 16;        /* R */
+            drow[vx] = px;
         }
     }
 }
@@ -2562,6 +2941,15 @@ static void md_draw_at(uint32_t tx, uint32_t ty, uint16_t v)
             md_rect_blit((int)tx, (int)ty, qx, qy, blk,
                          bsva_at_a2[pat * 6u + i], 16);
         }
+    } else if (base == 0x1700u && (s_md_at_idx[k] / 8u) % 2u == 1u) {
+        /* mkxp onTileA4: offYI = at / 8; odd groups are wall B-type
+         * (16 patterns, pat>=16 renders nothing), even groups stay
+         * A-type (48 patterns). */
+        if (pat < 16u) {
+            for (int i = 0; i < 4; i++)
+                md_rect_blit((int)tx, (int)ty, ax[i], ay[i],
+                             blk, bsva_at_b[pat * 4u + i], 15);
+        }
     } else {
         for (int i = 0; i < 4; i++)
             md_rect_blit((int)tx, (int)ty, ax[i], ay[i],
@@ -2578,6 +2966,9 @@ static int md_load_fd(int fd)
 {
     s_md_fd = -1;
     s_md_tile = 16;
+    s_md_spr_n = 0;                 /* v2 tail: reset per-file sprite/fog */
+    s_md_fog_alpha = 0;
+    s_md_fog_blend = 0;
     for (int i = 0; i < MD_AT_CACHE; i++) s_at_slot_blk[i] = -1;
     int64_t fsz = md_size(fd);
     log_kv("mvsz", (uint32_t)(fsz < 0 ? 0u : (uint32_t)fsz));
@@ -2626,7 +3017,8 @@ static int md_load_fd(int fd)
     /* the tail (backwards): spawn i16x2, npc i16x2, ev count, ev pairs,
      * at table 8B each, id table 4B each */
     int64_t need = 16 + 768 + (int64_t)normal_n * 1024 +
-                   (int64_t)4 * mx * my * 2 + normal_n * 4 + at_n * 8 + 8;
+                   (int64_t)4 * mx * my * 2 + normal_n * 4 + at_n * 8 +
+                   8 + 4 + 2 + (int64_t)MD_SPR_MAX * 6;  /* v2 fog+sprites */
     if (fsz < need) {
         md_close(fd);
         s_md_fd = -1;
@@ -2641,8 +3033,46 @@ static int md_load_fd(int fd)
     if (md_read(fd, spawn, 4u) < 4) goto bad;
     s_md_ptx = (int16_t)(spawn[0] | ((uint16_t)spawn[1] << 8));
     s_md_pty = (int16_t)(spawn[2] | ((uint16_t)spawn[3] << 8));
-    /* npc sprite tile just before the spawn (cell normal_n+12) */
-    pos -= 4;
+    /* v2 tail (backwards from spawn): u16 sprite_count, sprites(6B each:
+     * i16 x, i16 y, i16 cell), fog(4B: alpha,blend,version=2,pad), then
+     * the legacy npc(4B) + ev_count(2B) + ev pairs. Version 2 is detected
+     * by the fog word; v1 files (no sprites) fall back to the old path. */
+    int v2 = 0;
+    uint16_t spr_n = 0;
+    int64_t v2pos = pos - 2;
+    md_seek(fd, v2pos);
+    uint8_t sb[2];
+    if (md_read(fd, sb, 2u) == 2) {
+        spr_n = (uint16_t)(sb[0] | ((uint16_t)sb[1] << 8));
+        if (spr_n <= MD_SPR_MAX) {
+            int64_t fpos = v2pos - 2 - (int64_t)spr_n * 6;
+            md_seek(fd, fpos);
+            uint8_t fw[4];
+            if (md_read(fd, fw, 4u) == 4 && fw[2] == 2u) {
+                v2 = 1;
+                s_md_spr_n = spr_n;
+                s_md_fog_alpha = fw[0];
+                s_md_fog_blend = fw[1];
+                if (spr_n) {
+                    md_seek(fd, v2pos - 2 - (int64_t)spr_n * 6 + 0);
+                    /* sprites start right after fog: fpos+4 */
+                    md_seek(fd, fpos + 4);
+                    /* read the whole sprite array into the static triples */
+                    md_seek(fd, fpos + 4);
+                    for (uint32_t k = 0; k < spr_n; k++) {
+                        uint8_t e[6];
+                        if (md_read(fd, e, 6u) < 6) goto bad;
+                        s_md_spr[k * 3u] = (int16_t)(e[0] | ((uint16_t)e[1] << 8));
+                        s_md_spr[k * 3u + 1u] = (int16_t)(e[2] | ((uint16_t)e[3] << 8));
+                        s_md_spr[k * 3u + 2u] = (int16_t)(e[4] | ((uint16_t)e[5] << 8));
+                    }
+                }
+                pos = fpos - 4;      /* legacy npc tile follows the fog */
+            }
+        }
+    }
+    if (!v2) s_md_spr_n = 0;         /* old file: no sprites */
+    /* npc sprite tile (legacy single-NPC path; v2 keeps it for fallback) */
     md_seek(fd, pos);
     uint8_t npcb[4];
     if (md_read(fd, npcb, 4u) < 4) goto bad;
@@ -2716,6 +3146,24 @@ static int md_tm_row(uint16_t z, uint16_t ty, uint16_t *row)
     md_seek(s_md_fd, off);
     return md_read(s_md_fd, row, s_md_x * 2u) <
                    (int)(s_md_x * 2u) ? -1 : 0;
+}
+
+/* integer sqrt (Newton per-bit), for the fixed-point fog mask */
+static uint32_t md_isqrt(uint64_t v)
+{
+    uint64_t res = 0;
+    uint64_t bit = 1ull << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= res + bit) {
+            v -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (uint32_t)res;
 }
 
 static int md_render_window(const char *out_path, int cx0, int cy0,
@@ -2851,20 +3299,95 @@ static int md_render_window(const char *out_path, int cx0, int cy0,
                              (uint16_t)ni, (int)tx, (int)ty);
             }
         }
-        /* player soul flame at the spawn tile (-1 = none) */
+        /* player sprite at the spawn tile: soul flame cell (normal_n-1)
+         * while the party leader is actor 1, else the leader's walk
+         * frame (knight cells sit at normal_n..normal_n+11); the knight
+         * stand pose (down, mid) is cell normal_n+1 */
         if (s_md_ptx >= 0 && t0 <= (uint32_t)s_md_pty &&
             (uint32_t)s_md_pty < t1) {
-            md_cell_blit(s_md_fd, (uint32_t)s_md_cells_off,
-                         (uint16_t)(s_md_normal_n - 1u),
+            uint16_t pcell = (s_party_shown != 1u)
+                                 ? (uint16_t)(s_md_normal_n + 1u)
+                                 : (uint16_t)(s_md_normal_n - 1u);
+            md_cell_blit(s_md_fd, (uint32_t)s_md_cells_off, pcell,
                          (int)s_md_ptx, (int)s_md_pty);
         }
-        /* npc (alice) at its map tile; cell sits after the 12 knight
-         * walk frames (index normal_n + 12) */
-        if (s_md_npx >= 0 && t0 <= (uint32_t)s_md_npy &&
-            (uint32_t)s_md_npy < t1) {
+        /* v2 event sprites: one entry per event (its active page's
+         * graphic — VX Ace page mutex), painted in (y,x,cell) order so
+         * lower sprites occlude upper ones, mirroring md_sim.render().
+         * The legacy single-npc path only serves v1 files that have no
+         * sprite table. */
+        if (s_md_spr_n > 0u) {
+            static int16_t vis[MD_SPR_MAX * 3u];   /* ~768B, non-reentrant */
+            int vn = 0;
+            for (uint16_t k = 0; k < s_md_spr_n; k++) {
+                int16_t sy = s_md_spr[k * 3u + 1u];
+                if (sy < (int16_t)t0 || sy >= (int16_t)t1) continue;
+                int16_t sx = s_md_spr[k * 3u];
+                int16_t cid = s_md_spr[k * 3u + 2u];
+                if (cid < 0) continue;
+                int p = vn;
+                while (p > 0 &&
+                       (vis[(p - 1) * 3] > sy ||
+                        (vis[(p - 1) * 3] == sy &&
+                         (vis[(p - 1) * 3 + 1] > sx ||
+                          (vis[(p - 1) * 3 + 1] == sx &&
+                           vis[(p - 1) * 3 + 2] > cid))))) {
+                    vis[p * 3] = vis[(p - 1) * 3];
+                    vis[p * 3 + 1] = vis[(p - 1) * 3 + 1];
+                    vis[p * 3 + 2] = vis[(p - 1) * 3 + 2];
+                    p--;
+                }
+                vis[p * 3] = sy;
+                vis[p * 3 + 1] = sx;
+                vis[p * 3 + 2] = cid;
+                vn++;
+            }
+            for (int k = 0; k < vn; k++) {
+                md_cell_blit(s_md_fd, (uint32_t)s_md_cells_off,
+                             (uint16_t)vis[k * 3 + 2],
+                             (int)vis[k * 3 + 1], (int)vis[k * 3]);
+            }
+        } else if (s_md_npx >= 0 && t0 <= (uint32_t)s_md_npy &&
+                   (uint32_t)s_md_npy < t1) {
+            /* legacy single-npc cell (index normal_n + 12), v1 files */
             md_cell_blit(s_md_fd, (uint32_t)s_md_cells_off,
                          (uint16_t)(s_md_normal_n + 12u),
                          (int)s_md_npx, (int)s_md_npy);
+        }
+        /* subtractive vignette fog (BMSP MapFog), data-driven; mirrors
+         * md_sim.render(): screen-space mask grows linearly from the
+         * window centre, rmax = diag * 1.25, peak = 253*alpha/255.
+         * Fixed-point 1/256 units, integer sqrt. */
+        if (s_md_fog_blend == 2u && s_md_fog_alpha > 0u) {
+            int32_t cx2 = (int32_t)s_md_w * 128;
+            int32_t cy2 = (int32_t)h * 128;
+            int64_t rmax2 = ((int64_t)cx2 * cx2 +
+                             (int64_t)cy2 * cy2) * 25ll / 16ll;
+            int32_t rmax = (int32_t)md_isqrt(rmax2);
+            int32_t kmax = (int32_t)((253u * s_md_fog_alpha) / 255u);
+            if (rmax > 0 && kmax > 0) {
+                for (int yy = 0; yy < strip_h; yy++) {
+                    int32_t gy = (wy + yy) * 256 - cy2;
+                    uint32_t *brow = s_md_band + (uint32_t)yy * s_md_w;
+                    for (uint32_t xx = 0; xx < s_md_w; xx++) {
+                        int32_t dx = (int32_t)xx * 256 - cx2;
+                        int64_t d2 = (int64_t)dx * dx +
+                                     (int64_t)gy * gy;
+                        int32_t mask =
+                            (int32_t)((int64_t)md_isqrt(d2) * kmax / rmax);
+                        if (mask > kmax) mask = kmax;
+                        uint32_t px = brow[xx];
+                        uint32_t b = px & 0xFFu;
+                        uint32_t g = (px >> 8) & 0xFFu;
+                        uint32_t r = (px >> 16) & 0xFFu;
+                        b = (b > (uint32_t)mask) ? b - mask : 0;
+                        g = (g > (uint32_t)mask) ? g - mask : 0;
+                        r = (r > (uint32_t)mask) ? r - mask : 0;
+                        brow[xx] = (px & 0xFF000000u) | (r << 16) |
+                                   (g << 8) | b;
+                    }
+                }
+            }
         }
         for (int yy = 0; yy < strip_h; yy++) {
             ((posix_write_fn)vfn(FW_POSIX_WRITE))(
