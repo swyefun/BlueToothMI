@@ -996,10 +996,17 @@ static void ui_pick_story(void)
             ((posix_close_fn)vfn(FW_POSIX_CLOSE))(fd);
             uint32_t mid = (uint32_t)(eb[0] | ((uint32_t)eb[1] << 8));
             uint32_t eid = (uint32_t)(eb[2] | ((uint32_t)eb[3] << 8));
+            /* ENTRY diagnostics: tell us whether the override file was read
+             * and whether the map page resolved / carried any TEXT. */
+            log_kv("en.mid", mid);
+            log_kv("en.eid", eid);
             uint32_t off = 0u, size = 0u;
-            if (mid != 0xFFFFu && eid != 0xFFFFu &&
-                find_map_page(mid, eid, &off, &size) == 0 && size > 0u) {
+            int fr = find_map_page(mid, eid, &off, &size);
+            log_kv("en.find", (uint32_t)(fr + 2));
+            log_kv("en.size", size);
+            if (mid != 0xFFFFu && eid != 0xFFFFu && fr == 0 && size > 0u) {
                 uint32_t t = story_dry_run(off, off + size, 2000u);
+                log_kv("en.text", t);
                 if (t > 0u) {
                     s_story_off = off;
                     s_story_end = (off + size > s_evt_len) ? s_evt_len
