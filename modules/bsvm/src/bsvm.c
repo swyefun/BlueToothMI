@@ -211,6 +211,7 @@ static uint8_t s_choice_wait;/* 1 = paused, waiting for a row tap */
  * section further down for the resource layout) */
 #define ANIM_MAX    4u
 static void     *s_anim_img;
+static uint8_t   s_anim_cur;      /* playing entry (cb must match anim_start) */
 static uint32_t  s_anim_ids[ANIM_MAX];
 static uint16_t  s_anim_nfr[ANIM_MAX];
 static uint8_t   s_anim_fw[ANIM_MAX];
@@ -1845,6 +1846,7 @@ static void anim_load(void)
 {
     const struct canopus_fs_obj *fs = (s_ctx != 0) ? s_ctx->fs : 0;
     s_anim_n = 0u;
+    s_anim_cur = 0u;
     if (fs == 0 || fs->open == 0 || fs->read == 0 || fs->close == 0) return;
     int32_t fd = fs->open(s_ctx, ANIM_PATH, CANOPUS_FS_READ);
     if (fd < 0) return;
@@ -1888,10 +1890,10 @@ static void cb_anim_tick(void *arg)
     (void)arg;
     if (!s_anim_on) return;
     s_anim_tick++;
-    if (s_anim_tick < s_anim_tpf[0]) return;
+    if (s_anim_tick < s_anim_tpf[s_anim_cur]) return;
     s_anim_tick = 0u;
     s_anim_frame++;
-    if (s_anim_frame >= s_anim_nfr[0]) {
+    if (s_anim_frame >= s_anim_nfr[s_anim_cur]) {
         anim_stop();
         if (s_anim_wait) {
             s_anim_wait = 0u;
@@ -1901,7 +1903,8 @@ static void cb_anim_tick(void *arg)
     }
     char path[40] = "/data/";
     int o = 6;
-    for (int i = 0; i < 15 && s_anim_pfx[0][i]; i++) path[o++] = s_anim_pfx[0][i];
+    for (int i = 0; i < 15 && s_anim_pfx[s_anim_cur][i]; i++)
+        path[o++] = s_anim_pfx[s_anim_cur][i];
     path[o++] = (char)('0' + (s_anim_frame / 10) % 10);
     path[o++] = (char)('0' + s_anim_frame % 10);
     path[o++] = '.';
@@ -1922,6 +1925,7 @@ static int anim_start(int32_t target, uint32_t aid)
     for (; k < s_anim_n; k++)
         if (s_anim_ids[k] == (uint32_t)aid) break;
     if (k >= s_anim_n) return -1;       /* data-driven: no C-side ids */
+    s_anim_cur = k;                     /* cb_anim_tick must see the same entry */
     s_anim_frame = 0u;
     s_anim_tick = 0u;
     s_anim_on = 1u;

@@ -81,6 +81,8 @@ if 'data stream call' not in s:
         '    asset_stream_write("f", "/data/bsvm_face.bin", 15000, "头像", checkpoint)\n'
         '    asset_stream_write("a", "/data/bsvm_mapdata.bin", 10000, "地图数据", checkpoint)\n'
         '    asset_stream_write("b", "/data/bsvm_seisen_mapdata.bin", 10000, "圣森地图", checkpoint)\n'
+        '    anim_write(checkpoint)\n'
+        '    checkpoint("动画资源写入完成")\n'
         '    -- story entry override: Map097 EV001 (u16 LE 97 + u16 LE 1).\n'
         '    -- Without this the VM dry-run picks the CE with most TEXT lines\n'
         '    -- (an unrelated adult scene) instead of the prologue.\n'
@@ -263,6 +265,48 @@ if 'clearlog' in s and 'x_ofs = 24, y_ofs = height - 68' not in s:
         '})\n')
     assert anchor5 in s, 'install button anchor missing'
     s = s.replace(anchor5, new5, 1)
+
+# 6. TRANSFORM_FX: event-animation resources. /data/bsvm_anim.bin is a
+#     30-byte BSAN index (u16 count; per entry u16 id, u16 frames, u8 fw,
+#     u8 fh, u8 tpf, char prefix[16]); each frame is its own GPU-decoder
+#     file <prefix>NN.bin shipped next to the installer face.
+if 'anim frame stream' not in s:
+    anchor6 = (
+        '        check(rtotal == total and total >= min_bytes, label .. "文件不完整")\n'
+        '        log(label .. "写入：" .. total .. " 字节")\n'
+        '        return total\n'
+        '    end\n')
+    new6 = anchor6 + (
+        '\n'
+        '    -- write the animation index, then every frame file it lists\n'
+        '    local function anim_write(log)\n'
+        '        local idx = read_all(string.format("%sbsvm_anim.bin", SCRIPT_PATH))\n'
+        '        check(idx and #idx >= 6 and idx:sub(1, 4) == "BSAN", "动画索引缺失")\n'
+        '        local n = idx:byte(5) + idx:byte(6) * 256\n'
+        '        check(n > 0 and n <= 4, "动画索引条目异常")\n'
+        '        write_file("/data/bsvm_anim.bin", idx)\n'
+        '        local total = #idx\n'
+        '        for k = 0, n - 1 do\n'
+        '            local base = 6 + k * 24\n'
+        '            local ent = idx:sub(base + 1, base + 24)\n'
+        '            check(#ent == 24, "动画索引截断")\n'
+        '            local nfr = ent:byte(3) + ent:byte(4) * 256\n'
+        '            local prefix = ent:sub(9, 24):match("^[^%z]*")\n'
+        '            check(prefix and #prefix > 0, "动画前缀为空")\n'
+        '            check(nfr > 0 and nfr <= 30, "动画帧数异常")\n'
+        '            for i = 0, nfr - 1 do\n'
+        '                local name = prefix .. string.format("%02d.bin", i)\n'
+        '                local src = read_all(string.format("%s%s", SCRIPT_PATH, name))\n'
+        '                check(src and #src > 12, "动画帧缺失：" .. name)\n'
+        '                write_file("/data/" .. name, src)\n'
+        '                total = total + #src\n'
+        '                log("动画帧：" .. name)\n'
+        '            end\n'
+        '        end\n'
+        '        log("动画资源写入：" .. total .. " 字节")\n'
+        '    end\n')
+    assert anchor6 in s, 'anim stream anchor missing'
+    s = s.replace(anchor6, new6, 1)
 
 io.open(p, 'w', encoding='utf-8', newline='\n').write(s)
 print('generated installer lua patched for streamed data payload + scrollable log viewer')
