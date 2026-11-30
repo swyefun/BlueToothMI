@@ -988,13 +988,19 @@ static void ui_pick_story(void)
      * generic way to point the player at ANY scene (e.g. the prologue
      * lives in Map097 EV001, not in the CE list). */
     {
-        int fd = ((posix_open_fn)vfn(FW_POSIX_OPEN))(
-            "/data/bsvm_entry_map.bin", O_RDONLY);
+        /* ctx->fs, NOT raw POSIX: raw read() returns nothing for files
+         * written by the installer Lua (fd opens fine, read gives 0) --
+         * every other /data file here (blob, mapdata, anim index) reads
+         * fine through the fs object. */
+        const struct canopus_fs_obj *fs = (s_ctx != 0) ? s_ctx->fs : 0;
+        int32_t fd = (fs != 0 && fs->open != 0)
+            ? fs->open(s_ctx, "/data/bsvm_entry_map.bin", CANOPUS_FS_READ)
+            : -1;
         log_kv("en.fd", (uint32_t)fd);
         if (fd >= 0) {
             uint8_t eb[4] = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
-            int32_t rn = ((posix_read_fn)vfn(FW_POSIX_READ))(fd, eb, 4u);
-            ((posix_close_fn)vfn(FW_POSIX_CLOSE))(fd);
+            int32_t rn = fs->read(s_ctx, fd, eb, 4u);
+            fs->close(s_ctx, fd);
             uint32_t mid = (uint32_t)(eb[0] | ((uint32_t)eb[1] << 8));
             uint32_t eid = (uint32_t)(eb[2] | ((uint32_t)eb[3] << 8));
             uint32_t off = 0u, size = 0u;
@@ -1028,12 +1034,14 @@ static void ui_pick_story(void)
      * or a zero-TEXT entry falls through to the auto scan. This is the
      * "换入口不改 C" lever: drop a different id into the file. */
     {
-        int fd = ((posix_open_fn)vfn(FW_POSIX_OPEN))("/data/bsvm_entry.bin",
-                                                     O_RDONLY);
+        const struct canopus_fs_obj *fs = (s_ctx != 0) ? s_ctx->fs : 0;
+        int32_t fd = (fs != 0 && fs->open != 0)
+            ? fs->open(s_ctx, "/data/bsvm_entry.bin", CANOPUS_FS_READ)
+            : -1;
         if (fd >= 0) {
             uint8_t eb[2] = {0xFFu, 0xFFu};
-            ((posix_read_fn)vfn(FW_POSIX_READ))(fd, eb, 2u);
-            ((posix_close_fn)vfn(FW_POSIX_CLOSE))(fd);
+            fs->read(s_ctx, fd, eb, 2u);
+            fs->close(s_ctx, fd);
             uint32_t ce = (uint32_t)(eb[0] | ((uint32_t)eb[1] << 8));
             if (ce != 0xFFFFu && ce < s_ce_n) {
                 uint32_t off = s_ce_off[ce];
