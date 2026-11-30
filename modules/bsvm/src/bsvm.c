@@ -1271,12 +1271,17 @@ static int ui_run_until_text(void)
                                                  * u8 wait */
             int32_t target = (int8_t)s_evt[a];
             uint32_t aid = rd16(s_evt + a + 1u);
-            uint8_t wait = s_evt[a + 3u];
             s_pc += 5u;
-            if (anim_start(target, aid) == 0 && wait != 0u && s_anim_on) {
-                s_anim_wait = 1u;
-                return 1;                       /* resume from cb_anim_tick */
-            }
+            /* DIAGNOSTIC: start the visual playback but do NOT suspend
+             * the VM -- wait-resume via cb_anim_tick is a crash suspect
+             * (device died right after en.text634, i.e. at the first
+             * ANIM).  Isolate: if playback now survives, the suspend/
+             * resume chain was at fault, not the decoder. */
+            if (anim_start(target, aid) != 0)
+                log_kv("anX", aid);             /* failed to start */
+            else
+                log_kv("an1", aid);
+            log_flush();
             continue;
         }
         if (op == 0x22u || op == 0x23u) {       /* TONE / FLASH: 4x i16,
@@ -2011,6 +2016,7 @@ static void fx_apply(uint8_t op, int16_t r, int16_t g, int16_t b,
         s_fx_dark = 1u;
         if (s_map_img != 0) obj_hide(s_map_img);
         log_kv("fxd", dur);
+        log_flush();
         if (s_fx_timer != 0) {
             ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
             s_fx_timer = 0;
@@ -2070,6 +2076,7 @@ static void story_map_refresh(void)
     log_kv("mapok", 1u);                    /* composed + set; if the screen
                                                still shows black here the
                                                widget/fx path is at fault */
+    log_flush();
 }
 
 static void story_start(void *root)
@@ -2145,7 +2152,10 @@ static void story_start(void *root)
     }
     ui_set_scene("BSVM 剧情");
     ui_set_dlg("");
+    log_kv("ss0", 1u);
     ui_pick_story();                         /* data-driven entry selection */
+    log_kv("ss1", 1u);
+    log_flush();
     if (s_story_ce >= 0) {
         char hdr[40];
         char vb[12];
