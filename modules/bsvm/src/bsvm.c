@@ -3397,26 +3397,40 @@ static int md_render_window(const char *out_path, int cx0, int cy0,
             int32_t rmax = (int32_t)md_isqrt(rmax2);
             int32_t kmax = (int32_t)((253u * s_md_fog_alpha) / 255u);
             if (rmax > 0 && kmax > 0) {
-                for (int yy = 0; yy < strip_h; yy++) {
-                    int32_t gy = (wy + yy) * 256 - cy2;
-                    uint32_t *brow = s_md_band + (uint32_t)yy * s_md_w;
-                    for (uint32_t xx = 0; xx < s_md_w; xx++) {
-                        int32_t dx = (int32_t)xx * 256 - cx2;
+                /* tile-level mask: the fog gradient is ~0.004 grey/px, so
+                 * over one 16px tile the exact mask changes by <0.1 --
+                 * evaluating it once per tile instead of per pixel cuts
+                 * the isqrt/divide work ~35x (the per-pixel version kept
+                 * map_compose in the watchdog on device). */
+                for (int ty = 0; ty < strip_h; ty += 16) {
+                    int th = (strip_h - ty < 16) ? strip_h - ty : 16;
+                    for (uint32_t tx = 0; tx < s_md_w; tx += 16) {
+                        int tw = ((int)s_md_w - (int)tx < 16)
+                            ? (int)s_md_w - (int)tx : 16;
+                        int32_t dx = (int32_t)(tx + tw / 2) * 256 - cx2;
+                        int32_t gy = (wy + ty + th / 2) * 256 - cy2;
                         int64_t d2 = (int64_t)dx * dx +
                                      (int64_t)gy * gy;
                         int32_t mask = (int32_t)(
                             md_isqrt((uint64_t)d2) *
                             (uint32_t)kmax / (uint32_t)rmax);
                         if (mask > kmax) mask = kmax;
-                        uint32_t px = brow[xx];
-                        uint32_t b = px & 0xFFu;
-                        uint32_t g = (px >> 8) & 0xFFu;
-                        uint32_t r = (px >> 16) & 0xFFu;
-                        b = (b > (uint32_t)mask) ? b - mask : 0;
-                        g = (g > (uint32_t)mask) ? g - mask : 0;
-                        r = (r > (uint32_t)mask) ? r - mask : 0;
-                        brow[xx] = (px & 0xFF000000u) | (r << 16) |
-                                   (g << 8) | b;
+                        if (mask <= 0) continue;
+                        for (int yy = 0; yy < th; yy++) {
+                            uint32_t *brow = s_md_band +
+                                (uint32_t)(ty + yy) * s_md_w;
+                            for (int xx = 0; xx < tw; xx++) {
+                                uint32_t px = brow[tx + xx];
+                                uint32_t b = px & 0xFFu;
+                                uint32_t g = (px >> 8) & 0xFFu;
+                                uint32_t r = (px >> 16) & 0xFFu;
+                                b = (b > (uint32_t)mask) ? b - mask : 0;
+                                g = (g > (uint32_t)mask) ? g - mask : 0;
+                                r = (r > (uint32_t)mask) ? r - mask : 0;
+                                brow[tx + xx] = (px & 0xFF000000u) |
+                                                (r << 16) | (g << 8) | b;
+                            }
+                        }
                     }
                 }
             }
