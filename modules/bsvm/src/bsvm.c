@@ -1998,6 +1998,7 @@ static void cb_fx_restore(void *arg)
         ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
         s_fx_timer = 0;
     }
+    log_kv("fxr", 1u);
     if (s_fx_dark) fx_restore_now();
 }
 
@@ -2009,6 +2010,7 @@ static void fx_apply(uint8_t op, int16_t r, int16_t g, int16_t b,
         /* negative tone / flash colour: dark-out for the effect duration */
         s_fx_dark = 1u;
         if (s_map_img != 0) obj_hide(s_map_img);
+        log_kv("fxd", dur);
         if (s_fx_timer != 0) {
             ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
             s_fx_timer = 0;
@@ -2059,11 +2061,15 @@ static void story_map_refresh(void)
     int mc = map_compose();
     if (mc != 0) {
         s_story_map_fail = 1u;
+        log_kv("story-map", (uint32_t)(-mc));
         obj_hide(s_map_img);
         return;
     }
     ((void (*)(void *, const char *))(uintptr_t)VENA(FW_IMAGE_SET_SRC))(
         s_map_img, MAP_PATH);
+    log_kv("mapok", 1u);                    /* composed + set; if the screen
+                                               still shows black here the
+                                               widget/fx path is at fault */
 }
 
 static void story_start(void *root)
@@ -2281,6 +2287,10 @@ static void prologue_tick(void *arg)
 static void bsvm_tick(void *arg)
 {
     (void)arg;
+    /* story mode owns the VM globals (s_pc / vm_reset): the legacy
+     * full-library scan shares them and stomps the playback position
+     * every tick (device log: stray "T0" TEXT lines, "LIMIT entry"). */
+    if (s_started) return;
     run_slice(400u);
     if (s_phase == 2u && s_timer != 0) {
         ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
@@ -2541,6 +2551,7 @@ static void bsvm_tick_ctx(const struct canopus_context_v1 *ctx, int32_t timer_id
                           void *user_data)
 {
     (void)timer_id; (void)user_data;
+    if (s_started) return;                  /* story mode owns the VM */
     run_slice(400u);
     if (s_phase == 2u) {
         if (s_timer_id_ctx >= 0 && ctx->time != 0 && ctx->time->timer_destroy != 0) {
