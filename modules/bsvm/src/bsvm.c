@@ -925,6 +925,16 @@ static uint32_t story_dry_run(uint32_t off, uint32_t end, uint32_t budget)
         }
         steps++;
         if (op == 0x01u) { texts++; s_pc += 5u; continue; }  /* TEXT */
+        /* FX opcodes must NOT run for real during a dry run: by the time
+         * ui_pick_story() is called s_anim_img already exists, so a real
+         * anim_start() would start playback, suspend the VM and cut the
+         * TEXT count short (making the override look like a miss).  Skip
+         * them by encoded length only. */
+        if (op == 0x21u) { s_pc += 5u; continue; }           /* ANIM */
+        if (op == 0x22u || op == 0x23u) {                    /* TONE/FLASH */
+            s_pc += 12u;
+            continue;
+        }
         if (op == 0x02u) {                       /* CHOICE: pick option 0 */
             uint32_t n = s_evt[a];
             if (n > 0u) {
