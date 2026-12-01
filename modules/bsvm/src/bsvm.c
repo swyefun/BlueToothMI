@@ -646,11 +646,19 @@ static int vm_step(void)
         }
         s_pc += 5;
         return 0; }
-    case 0x02: { /* CHOICE: headless picks option 0 */
+    case 0x02: { /* CHOICE: headless picks option 0
+                  * (same semantics as story_dry_run and the UI path - the
+                  * first emitted body is NOT option 0 when option 0's when
+                  * body is empty, e.g. Map097 naming confirm) */
         uint32_t n = s_evt[a];
-        uint32_t size = 6u * n + 4u;   /* 1 op + 1 n + 4n texts + 2n jumps
-                                        * + 2 cancel = 6n+4 (was off by 1) */
-        s_pc += size;
+        if (n > 0u) {
+            uint32_t field = a + 1u + 4u * n;
+            int32_t rel = (int32_t)rd16(s_evt + field);
+            uint32_t tgt = (uint32_t)((int32_t)field + rel);
+            if (tgt < s_evt_len) { s_pc = tgt; return 0; }
+        }
+        s_pc += 6u * n + 4u;   /* 1 op + 1 n + 4n texts + 2n jumps
+                                * + 2 cancel = 6n+4 (was off by 1) */
         return 0; }
     case 0x03: { /* IF_SW: u16 sw, u8 val, s32 else_off */
         uint32_t sw = rd16(s_evt + a);
