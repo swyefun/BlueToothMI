@@ -1201,6 +1201,8 @@ static int ui_run_until_text(void)
             char txt[240];
             s_pc += 5u;                         /* advance FIRST: the next call
                                                  * continues after this line */
+            log_kv("tx", ++s_text_n);           /* breadcrumb: crash location */
+            if ((s_text_n & 3u) == 0u) log_flush();
             if (str_get(idx, txt, (int)sizeof(txt)) >= 0) {
                 ui_set_dlg(txt);
                 return 1;
@@ -3100,8 +3102,16 @@ static int md_load_fd(int fd)
     if (md_read(fd, sb, 2u) == 2) {
         spr_n = (uint16_t)(sb[0] | ((uint16_t)sb[1] << 8));
         if (spr_n <= MD_SPR_MAX) {
-            int64_t fpos = v2pos - 2 - (int64_t)spr_n * 6;
-            md_seek(fd, fpos);
+            /* v2 tail layout (make_mapdata.py / md_sim.py, walked
+             * backwards): spawn(4) | count(2) | sprites(6n) | fog(4) |
+             * npc(4) | ev_count(2) | pairs.  v2pos is the count start,
+             * so the sprite array ENDS there and the fog word sits 4
+             * bytes before its start.  (The old offsets here were 2
+             * bytes low, so v2 never detected and every tail table
+             * parsed as garbage -> an all-black window that still
+             * returned 0 from compose.) */
+            int64_t sp_base = v2pos - (int64_t)spr_n * 6;
+            md_seek(fd, sp_base - 4);
             uint8_t fw[4];
             if (md_read(fd, fw, 4u) == 4 && fw[2] == 2u) {
                 v2 = 1;
@@ -3109,11 +3119,7 @@ static int md_load_fd(int fd)
                 s_md_fog_alpha = fw[0];
                 s_md_fog_blend = fw[1];
                 if (spr_n) {
-                    md_seek(fd, v2pos - 2 - (int64_t)spr_n * 6 + 0);
-                    /* sprites start right after fog: fpos+4 */
-                    md_seek(fd, fpos + 4);
-                    /* read the whole sprite array into the static triples */
-                    md_seek(fd, fpos + 4);
+                    md_seek(fd, sp_base);
                     for (uint32_t k = 0; k < spr_n; k++) {
                         uint8_t e[6];
                         if (md_read(fd, e, 6u) < 6) goto bad;
@@ -3122,11 +3128,14 @@ static int md_load_fd(int fd)
                         s_md_spr[k * 3u + 2u] = (int16_t)(e[4] | ((uint16_t)e[5] << 8));
                     }
                 }
-                pos = fpos - 4;      /* legacy npc tile follows the fog */
+                pos = sp_base - 8;      /* npc tile sits under the fog */
             }
         }
     }
-    if (!v2) s_md_spr_n = 0;         /* old file: no sprites */
+    if (!v2) {
+        s_md_spr_n = 0;         /* old file: no sprites */
+        pos = v2pos - 2;        /* v1: npc(4) directly before spawn(4) */
+    }
     /* npc sprite tile (legacy single-NPC path; v2 keeps it for fallback) */
     md_seek(fd, pos);
     uint8_t npcb[4];
