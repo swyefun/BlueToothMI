@@ -87,7 +87,8 @@ typedef int64_t (*posix_lseek_fn)(int, int64_t, int);
 
 static const char BIN_PATH_A[] = "/data/bsvm.bin";                /* v0.1.6: outside /data/canopus (framework denies module reads there) */
 static const char BIN_PATH_B[] = "/data/canopus/bsvm/bsvm.bin";   /* legacy probe only */
-static const char LOG_PATH[] = "/data/canopus/bsvm_log.txt";      /* /data/bsvm/ does not exist on device */
+static const char LOG_PATH[] = "/data/log/bsvm_log.txt";        /* user's log puller grabs /data/log wholesale; /data/canopus is unreachable for them */
+static const char LOG_PATH_FB[] = "/data/canopus/bsvm_log.txt"; /* fallback: installer-face log viewer reads this one */
 
 /* ---------------- static pools ---------------- */
 #define EVT_MAX 224000u                 /* S1 blob evt 213K */
@@ -299,6 +300,9 @@ static void log_flush(void)
         /* .139 device: raw posix veneers (verified on hardware); the
          * installer-face log viewer reads this exact path */
         int fd = ((posix_open_fn)vfn(FW_POSIX_OPEN))(LOG_PATH, O_RDWR | O_CREAT, 0666);
+        if (fd < 0) {                       /* /data/log denied: fall back */
+            fd = ((posix_open_fn)vfn(FW_POSIX_OPEN))(LOG_PATH_FB, O_RDWR | O_CREAT, 0666);
+        }
         if (fd >= 0) {
             ((posix_lseek_fn)vfn(FW_LSEEK))(fd, (int64_t)0, SEEK_END);
             ((posix_write_fn)vfn(FW_POSIX_WRITE))(fd, s_logbuf, (uint32_t)s_logn);
