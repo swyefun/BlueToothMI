@@ -233,6 +233,23 @@ static uint8_t   s_anim_tick;
 static void     *s_anim_timer;
 static uint8_t   s_fx_dark;        /* map hidden by TONE/FLASH/FADE */
 static void     *s_fx_timer;
+/* session generation: the firmware frees timer objects asynchronously after
+ * page teardown (on_ui_destroy_async), so a handle from an older session is
+ * dangling and TIMER_DEL on it bus-faults (crash58, BFAR 0x2d).  Every
+ * handle is tagged with the generation that created it; deletes only run
+ * when the tag still matches, stale ones are just zeroed and their orphan
+ * timers fire gated no-op callbacks until the firmware reaps them. */
+static uint32_t  s_gen;
+static uint32_t  s_timer_gen, s_anim_gen, s_fx_gen;
+static void timer_del_checked(void **h, uint32_t *hgen)
+{
+    if (*h != 0) {
+        if (*hgen == s_gen) {
+            ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(*h);
+        }
+        *h = 0;
+    }
+}
 static uint8_t   s_party_shown = 1u;   /* leader actor id on the map */
 static uint8_t   s_party_dirty;
 static uint8_t   s_story_map_fail;
@@ -1559,7 +1576,7 @@ static void prologue_stop(int back_to_title)
     s_pro_on = 0;
     s_pro_kb = 0;
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
     if (back_to_title) {
@@ -1627,7 +1644,7 @@ static void cb_walk_boot(void *arg)
     (void)arg;
     if (!s_page_alive) { s_timer = 0; return; }
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
     walk_start(s_root);
@@ -1642,11 +1659,12 @@ static void prologue_show_step(void)
         /* dialogs over: free movement, booted outside the callback */
         prologue_stop(0);
         if (s_timer != 0) {
-            ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+            timer_del_checked(&s_timer, &s_timer_gen);
             s_timer = 0;
         }
         s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
             FW_TIMER_CREATE))(cb_walk_boot, 120u, 0);
+        s_timer_gen = s_gen;
         return;
     }
 
@@ -1941,7 +1959,7 @@ static void anim_load(void)
 static void anim_stop(void)
 {
     if (s_anim_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_anim_timer);
+        timer_del_checked(&s_anim_timer, &s_anim_gen);
         s_anim_timer = 0;
     }
     s_anim_on = 0u;
@@ -2016,13 +2034,14 @@ static int anim_start(int32_t target, uint32_t aid)
     if (s_anim_timer == 0)
         s_anim_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
             FW_TIMER_CREATE))(cb_anim_tick, 66u, 0);
+        s_anim_gen = s_gen;
     return 0;
 }
 
 static void fx_restore_now(void)
 {
     if (s_fx_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+        timer_del_checked(&s_fx_timer, &s_fx_gen);
         s_fx_timer = 0;
     }
     s_fx_dark = 0u;
@@ -2034,7 +2053,7 @@ static void cb_fx_restore(void *arg)
     (void)arg;
     if (!s_page_alive) { s_fx_timer = 0; return; }
     if (s_fx_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+        timer_del_checked(&s_fx_timer, &s_fx_gen);
         s_fx_timer = 0;
     }
     log_kv("fxr", 1u);
@@ -2052,12 +2071,13 @@ static void fx_apply(uint8_t op, int16_t r, int16_t g, int16_t b,
         log_kv("fxd", dur);
         log_flush();
         if (s_fx_timer != 0) {
-            ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+            timer_del_checked(&s_fx_timer, &s_fx_gen);
             s_fx_timer = 0;
         }
         if (dur == 0u) return;          /* hold until the next FX/FADE */
         s_fx_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
             FW_TIMER_CREATE))(cb_fx_restore, dur * 16u + 16u, 0);
+        s_fx_gen = s_gen;
     } else if (s_fx_dark) {
         fx_restore_now();
     }
@@ -2308,11 +2328,12 @@ static void prologue_start(void)
 
     /* 1s prologue tick (auto-advance) */
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
     s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(FW_TIMER_CREATE))(
         prologue_tick, 1000u, 0);
+    s_timer_gen = s_gen;
     prologue_show_step();
 }
 
@@ -2340,7 +2361,7 @@ static void bsvm_tick(void *arg)
     if (s_started) return;
     run_slice(400u);
     if (s_phase == 2u && s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
         if (s_label != 0) {
             ((void (*)(void *, const char *))(uintptr_t)VENA(FW_LABEL_TEXT))(s_label, "BSVM OK");
@@ -2376,15 +2397,15 @@ static int md_open(const char *path);
 static void stop_all_timers(void)
 {
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
     if (s_anim_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_anim_timer);
+        timer_del_checked(&s_anim_timer, &s_anim_gen);
         s_anim_timer = 0;
     }
     if (s_fx_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+        timer_del_checked(&s_fx_timer, &s_fx_gen);
         s_fx_timer = 0;
     }
     s_anim_on = 0;
@@ -2401,6 +2422,7 @@ static void stop_all_timers(void)
 static void session_reset(void)
 {
     s_page_alive = 0;
+    s_gen++;                     /* cross-session handles become undeletable */
     stop_all_timers();
     s_ok_init = 0;
     s_started = 0;
@@ -2499,6 +2521,7 @@ static int bsvm_on_create(void *page, void *root, void *start_data)
                 ((posix_close_fn)vfn(FW_POSIX_CLOSE))(hfd);
                 s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(FW_TIMER_CREATE))(
                     bsvm_tick, 50u, 0);
+                s_timer_gen = s_gen;
             } else {
                 /* CJK font: watchfaces render Chinese with MiSans; the native
                  * default font has no CJK glyphs (boxes on device) */
@@ -2592,6 +2615,7 @@ static int bsvm_on_resume(void *page)
     if (s_ok_init && s_timer == 0 && s_phase != 2u) {
         s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(FW_TIMER_CREATE))(
             bsvm_tick, 50u, 0);
+        s_timer_gen = s_gen;
     }
     return 0;
 }
@@ -2599,7 +2623,8 @@ static int bsvm_on_resume(void *page)
 static int bsvm_on_pause(void *page)
 {
     (void)page;
-    s_page_alive = 0;                    /* stale timers no-op from here on;
+    s_page_alive = 0;
+    s_gen++;                    /* stale timers no-op from here on;
                                           * actual deletion happens in
                                           * session_reset (on_create) where
                                           * lv_timer_del is safe */
@@ -2611,6 +2636,7 @@ static int bsvm_on_ui_destroy(void *page)
 {
     (void)page;
     s_page_alive = 0;
+    s_gen++;
     log_flush();
     return 0;
 }
@@ -3732,7 +3758,7 @@ static void walk_fail(void)
 {
     s_walk_on = 0;
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
     /* back to a usable title so the user can retry NEW GAME */
@@ -3785,7 +3811,7 @@ static void walk_start(void *root)
     obj_hide(s_menu_cont);
     obj_hide(s_menu_end);
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
 
@@ -3934,11 +3960,12 @@ static void walk_start(void *root)
             uintptr_t)VENA(FW_EVENT_ADD))(lbl, jr[i], LV_EVENT_PRESS_LOST, 0);
     }
     if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        timer_del_checked(&s_timer, &s_timer_gen);
         s_timer = 0;
     }
     s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
         FW_TIMER_CREATE))(walk_tick, 50u, 0);
+    s_timer_gen = s_gen;
 }
 
 /* ---------------- module lifecycle ---------------- */
@@ -3999,6 +4026,7 @@ static int32_t bsvm_activate(const struct canopus_context_v1 *ctx)
 static int32_t bsvm_deactivate(const struct canopus_context_v1 *ctx)
 {
     s_page_alive = 0;
+    s_gen++;
     stop_all_timers();                      /* .139: page teardown may not
                                              * reach on_ui_destroy */
     if (!s_is_139) {
