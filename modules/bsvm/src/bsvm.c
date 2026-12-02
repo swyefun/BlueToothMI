@@ -181,6 +181,11 @@ static void *s_root;
 static void *s_dlg;          /* dialogue text label (long-mode wrap) */
 static void *s_scene;        /* scene / location line */
 static uint32_t s_dwell;     /* story picker dwell ticks (non-.139 path) */
+static uint8_t  s_page_alive;/* 0 = firmware-page torn down or not yet created:
+                              * every firmware-dispatched callback bails out.
+                              * Timers are NOT deleted during teardown (the
+                              * async ui-destroy flow makes lv_timer_del there
+                              * unsafe); stale timers just no-op instead. */
 static uint8_t s_ui_mode;    /* 0 boot, 1 story, 3 done */
 static char  s_dlg_buf[256];
 static char  s_scene_buf[64];
@@ -1346,6 +1351,7 @@ static void cb_continue(void *e)
 static void cb_end(void *e)
 {
     (void)e;
+    if (!s_page_alive) return;
     (void)((int32_t (*)(void *))(uintptr_t)VENA(FW_PAGE_FINISH))(&s_bsvm_page);
 }
 
@@ -1360,6 +1366,7 @@ static void story_start(void *root);
 static void cb_story_next(void *e)
 {
     (void)e;
+    if (!s_page_alive) return;
     if (!s_story_on || s_ui_mode != 1u) return;
     if (s_choice_wait || s_kb_owner == 1u) return;   /* row tap / naming decides */
     if (!ui_run_until_text()) {
@@ -1388,6 +1395,7 @@ static void choice_ui(int show)
 
 static void cb_choice(unsigned k)
 {
+    if (!s_page_alive) return;
     if (!s_choice_wait || k >= (unsigned)s_choice_n) return;
     uint32_t tgt = s_choice_tgt[k];
     s_choice_wait = 0u;
@@ -1501,6 +1509,7 @@ static void (*const s_choice_cbs[4])(void *) = {
 static void cb_advance(void *e)
 {
     (void)e;
+    if (!s_page_alive) return;
     if (!s_pro_on || s_pro_kb) return;
     if (s_prologue[s_pro_idx].type != PSTEP_TEXT) return;
     s_pro_wait = 0;
@@ -1600,6 +1609,7 @@ static void prologue_key(int n)
 static void prologue_pick(int n)
 {
     const PrologueStep *st = &s_prologue[s_pro_idx];
+    if (!s_page_alive) return;
     if (!s_pro_on || n >= st->nchoice) return;
     s_pro_idx = st->choice_next[n];
     prologue_show_step();
@@ -1611,6 +1621,7 @@ static void prologue_pick(int n)
 static void cb_walk_boot(void *arg)
 {
     (void)arg;
+    if (!s_page_alive) { s_timer = 0; return; }
     if (s_timer != 0) {
         ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
         s_timer = 0;
@@ -1773,6 +1784,7 @@ static void story_key(int n);           /* defined below */
 
 static void kb_key(int n)
 {
+    if (!s_page_alive) return;
     if (s_kb_owner == 1u) story_key(n);
     else prologue_key(n);               /* hand-written prologue owner */
 }
@@ -1936,6 +1948,7 @@ static void anim_stop(void)
 static void cb_anim_tick(void *arg)
 {
     (void)arg;
+    if (!s_page_alive) { s_anim_on = 0; return; }
     if (!s_anim_on) return;
     s_anim_tick++;
     if (s_anim_tick < s_anim_tpf[s_anim_cur]) return;
@@ -2015,6 +2028,7 @@ static void fx_restore_now(void)
 static void cb_fx_restore(void *arg)
 {
     (void)arg;
+    if (!s_page_alive) { s_fx_timer = 0; return; }
     if (s_fx_timer != 0) {
         ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
         s_fx_timer = 0;
@@ -2194,6 +2208,7 @@ static void story_start(void *root)
 static void cb_new_game(void *e)
 {
     (void)e;
+    if (!s_page_alive) return;
     if (s_started) return;
     /* transitional switch: /data/bsvm_prologue.txt runs the hand-written
      * table; default (file absent) is the bytecode story player */
@@ -2300,6 +2315,7 @@ static void prologue_start(void)
 static void prologue_tick(void *arg)
 {
     (void)arg;
+    if (!s_page_alive) return;
     if (!s_pro_on || s_pro_kb) return;
     const PrologueStep *st = &s_prologue[s_pro_idx];
     if (st->type != PSTEP_TEXT || s_pro_wait == 0u) return;
@@ -2313,6 +2329,7 @@ static void prologue_tick(void *arg)
 static void bsvm_tick(void *arg)
 {
     (void)arg;
+    if (!s_page_alive) return;
     /* story mode owns the VM globals (s_pc / vm_reset): the legacy
      * full-library scan shares them and stomps the playback position
      * every tick (device log: stray "T0" TEXT lines, "LIMIT entry"). */
@@ -2379,6 +2396,7 @@ static void stop_all_timers(void)
 
 static void session_reset(void)
 {
+    s_page_alive = 0;
     stop_all_timers();
     s_ok_init = 0;
     s_started = 0;
@@ -2453,16 +2471,20 @@ static int bsvm_on_create(void *page, void *root, void *start_data)
 {
     (void)page; (void)start_data;
     session_reset();
+    log_kv("cr1", 1u);
     s_label = ((void *(*)(void *))(uintptr_t)VENA(FW_LABEL_CREATE))(root);
     label_center(s_label);
     if (s_label != 0) {
         ((void (*)(void *, const char *))(uintptr_t)VENA(FW_LABEL_TEXT))(s_label, "BSVM");
     }
+    log_kv("cr2", 1u);
     s_ok_init = 0;
     int rc = bsvm_load();
+    log_kv("cr3", (uint32_t)(-rc));
     if (rc == 0) {
         s_ok_init = 1u;
         s_root = root;
+        s_page_alive = 1u;               /* created: firmware callbacks live */
         /* headless escape hatch: /data/bsvm_headless.txt present => old full run */
         {
             int hfd = ((posix_open_fn)vfn(FW_POSIX_OPEN))("/data/bsvm_headless.txt", O_RDONLY);
@@ -2559,6 +2581,7 @@ static int bsvm_on_create(void *page, void *root, void *start_data)
 static int bsvm_on_resume(void *page)
 {
     (void)page;
+    s_page_alive = 1u;                   /* back from pause: callbacks live */
     if (s_ok_init && s_timer == 0 && s_phase != 2u) {
         s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(FW_TIMER_CREATE))(
             bsvm_tick, 50u, 0);
@@ -2569,16 +2592,19 @@ static int bsvm_on_resume(void *page)
 static int bsvm_on_pause(void *page)
 {
     (void)page;
+    s_page_alive = 0;                    /* stale timers no-op from here on;
+                                          * actual deletion happens in
+                                          * session_reset (on_create) where
+                                          * lv_timer_del is safe */
     log_flush();
-    stop_all_timers();
     return 0;
 }
 
 static int bsvm_on_ui_destroy(void *page)
 {
     (void)page;
+    s_page_alive = 0;
     log_flush();
-    stop_all_timers();
     return 0;
 }
 
@@ -3622,6 +3648,7 @@ static void cb_joy_rel_up(void *e)    { (void)e; if (s_joy_dir == 8) s_joy_dir =
 static void walk_tick(void *arg)
 {
     (void)arg;
+    if (!s_page_alive) { s_walk_on = 0; return; }
     if (!s_walk_on) return;
     if (!s_wmoving && s_joy_dir != 0) {
         int d = s_joy_dir;
@@ -3964,6 +3991,7 @@ static int32_t bsvm_activate(const struct canopus_context_v1 *ctx)
 
 static int32_t bsvm_deactivate(const struct canopus_context_v1 *ctx)
 {
+    s_page_alive = 0;
     stop_all_timers();                      /* .139: page teardown may not
                                              * reach on_ui_destroy */
     if (!s_is_139) {
