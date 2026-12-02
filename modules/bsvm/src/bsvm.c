@@ -2470,6 +2470,8 @@ static void session_reset(void)
 static int bsvm_on_create(void *page, void *root, void *start_data)
 {
     (void)page; (void)start_data;
+    log_kv("cr0", 1u);
+    log_flush();                         /* on disk BEFORE anything can crash */
     session_reset();
     log_kv("cr1", 1u);
     s_label = ((void *(*)(void *))(uintptr_t)VENA(FW_LABEL_CREATE))(root);
@@ -2481,6 +2483,7 @@ static int bsvm_on_create(void *page, void *root, void *start_data)
     s_ok_init = 0;
     int rc = bsvm_load();
     log_kv("cr3", (uint32_t)(-rc));
+    log_flush();
     if (rc == 0) {
         s_ok_init = 1u;
         s_root = root;
