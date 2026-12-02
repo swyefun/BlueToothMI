@@ -2112,6 +2112,9 @@ static void story_map_init(void *root)
     ((void (*)(void *, const char *))(uintptr_t)VENA(FW_IMAGE_SET_SRC))(
         s_map_img, MAP_PATH);
     obj_show(s_map_img);
+    log_kv("mapinit", 1u);                  /* first compose proof (refresh
+                                             * logs mapok; init was silent) */
+    log_flush();
 }
 
 /* re-compose the camera window (called on scene changes / player moves) */
@@ -2628,6 +2631,7 @@ static int bsvm_on_pause(void *page)
                                           * actual deletion happens in
                                           * session_reset (on_create) where
                                           * lv_timer_del is safe */
+    log_kv("dy0", 1u);
     log_flush();
     return 0;
 }
@@ -2637,6 +2641,7 @@ static int bsvm_on_ui_destroy(void *page)
     (void)page;
     s_page_alive = 0;
     s_gen++;
+    log_kv("dy1", 1u);
     log_flush();
     return 0;
 }
