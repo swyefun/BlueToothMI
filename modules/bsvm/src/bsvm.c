@@ -466,7 +466,9 @@ static int32_t  s_open_e;        /* errno if even open failed */
 static void ld_mark(const struct canopus_fs_obj *fs, int n)
 {
     char buf[16];
-    if (fs == 0 || fs->write_all == 0) return;
+    /* s_ctx can be zeroed by bsvm_stop racing a load in progress; the
+     * firmware write_all derefs ctx (NULL+0x5c bus fault in the dumps) */
+    if (s_ctx == 0 || fs == 0 || fs->write_all == 0) return;
     buf[0] = 'M';
     u32_to_dec(buf + 1, (uint32_t)n);
     int len = 0;
@@ -1624,6 +1626,10 @@ static void prologue_show_step(void)
     if (st->type == PSTEP_END) {
         /* dialogs over: free movement, booted outside the callback */
         prologue_stop(0);
+        if (s_timer != 0) {
+            ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+            s_timer = 0;
+        }
         s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
             FW_TIMER_CREATE))(cb_walk_boot, 120u, 0);
         return;
@@ -2340,9 +2346,40 @@ static int md_open(const char *path);
  * must be cleared on create or the next open inherits stale run state
  * (s_pro_on blocked NEW GAME) and dangling widget pointers from the
  * previous (destroyed) page. */
+/* kill every firmware timer the module owns.  FW timers are NOT scoped to
+ * the page: after the system destroys the page (back-out / on_ui_destroy)
+ * an orphaned timer still fires and dereferences dead widgets - the crash
+ * class from the minidumps (walk_tick / anim tick / fx restore after
+ * teardown, NULL+0x5c bus faults).  Deliberately no UI ops here: the
+ * widgets may already be freed. */
+static void stop_all_timers(void)
+{
+    if (s_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        s_timer = 0;
+    }
+    if (s_anim_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_anim_timer);
+        s_anim_timer = 0;
+    }
+    if (s_fx_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_fx_timer);
+        s_fx_timer = 0;
+    }
+    s_anim_on = 0;
+    s_anim_wait = 0;
+    s_fx_dark = 0;
+    s_walk_on = 0;
+    s_pro_on = 0;
+    s_pro_kb = 0;
+    s_pro_wait = 0;
+    s_choice_wait = 0;
+    s_dwell = 0;
+}
+
 static void session_reset(void)
 {
-    s_timer = 0;
+    stop_all_timers();
     s_ok_init = 0;
     s_started = 0;
     s_label = 0;
@@ -2533,10 +2570,7 @@ static int bsvm_on_pause(void *page)
 {
     (void)page;
     log_flush();
-    if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
-        s_timer = 0;
-    }
+    stop_all_timers();
     return 0;
 }
 
@@ -2544,10 +2578,7 @@ static int bsvm_on_ui_destroy(void *page)
 {
     (void)page;
     log_flush();
-    if (s_timer != 0) {
-        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
-        s_timer = 0;
-    }
+    stop_all_timers();
     return 0;
 }
 
@@ -3868,6 +3899,10 @@ static void walk_start(void *root)
         (void)((void *(*)(void *, void (*)(void *), uint32_t, void *))(
             uintptr_t)VENA(FW_EVENT_ADD))(lbl, jr[i], LV_EVENT_PRESS_LOST, 0);
     }
+    if (s_timer != 0) {
+        ((void (*)(void *))(uintptr_t)VENA(FW_TIMER_DEL))(s_timer);
+        s_timer = 0;
+    }
     s_timer = ((void *(*)(void *, uint32_t, void *))(uintptr_t)VENA(
         FW_TIMER_CREATE))(walk_tick, 50u, 0);
 }
@@ -3929,6 +3964,8 @@ static int32_t bsvm_activate(const struct canopus_context_v1 *ctx)
 
 static int32_t bsvm_deactivate(const struct canopus_context_v1 *ctx)
 {
+    stop_all_timers();                      /* .139: page teardown may not
+                                             * reach on_ui_destroy */
     if (!s_is_139) {
         if (s_timer_id_ctx >= 0 && ctx->time != 0 && ctx->time->timer_destroy != 0) {
             (void)ctx->time->timer_destroy(ctx, s_timer_id_ctx);
@@ -3944,6 +3981,7 @@ static int32_t bsvm_deactivate(const struct canopus_context_v1 *ctx)
 static int32_t bsvm_stop(const struct canopus_context_v1 *ctx)
 {
     (void)bsvm_deactivate(ctx);
+    stop_all_timers();
     s_ctx = 0;
     return 0;
 }
