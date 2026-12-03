@@ -1170,7 +1170,8 @@ static void ui_set_dlg(const char *txt)
                 const char *nm = (id > 0 && id < 8 && s_names[id][0] != '\0')
                                      ? s_names[id]
                                      : "\xE6\xA0\xBC\xE6\x9E\x97";
-                for (uint32_t j = 0; nm[j] != '\0'; j++) s_dlg_buf[o++] = nm[j];
+                for (uint32_t j = 0; nm[j] != '\0' &&
+                     o < sizeof(s_dlg_buf) - 1; j++) s_dlg_buf[o++] = nm[j];
                 i = k;
                 continue;
             }
@@ -1560,7 +1561,8 @@ static const char *prologue_text(uint16_t id)
     for (uint32_t i = 0; src[i] != '\0' && o + 12 < sizeof(s_ptextbuf); i++) {
         if (src[i] == '<' && src[i + 1] == 'N' && src[i + 2] == 'A') {
             const char *nm = (s_pname_n > 0) ? s_pname : PNAME_DEFAULT;
-            for (uint32_t j = 0; nm[j] != '\0'; j++) s_ptextbuf[o++] = nm[j];
+            for (uint32_t j = 0; nm[j] != '\0' &&
+                 o < sizeof(s_ptextbuf) - 1; j++) s_ptextbuf[o++] = nm[j];
             i += 5;
             continue;
         }
@@ -4068,8 +4070,12 @@ static int32_t bsvm_publish_native_app_stage(const struct canopus_context_v1 *ct
          * below drive .139 firmware veneers and would crash on other targets.
          * UI is published via ctx->ui->set_entry in activate instead. */
         if (!s_is_139) return CANOPUS_SVC_ERR_UNSUPPORTED;
-        void *pages[1];
-        struct canopus_app_entry_v1 entry;
+        static void *pages[1];                  /* firmware may keep
+                          * entry.pages pointing here and dereference it
+                          * lazily at launch: stack storage died after
+                          * activate returned and later launches read
+                          * garbage (crash60) */
+        static struct canopus_app_entry_v1 entry;
         int32_t app_id;
         if (!canopus_services_has(ctx, CANOPUS_SVC_LAUNCHER, 1) ||
             ctx->launcher == 0 || ctx->launcher->register_app == 0) {
