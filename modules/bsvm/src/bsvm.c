@@ -2505,12 +2505,16 @@ static int bsvm_on_create(void *page, void *root, void *start_data)
     log_flush();                         /* on disk BEFORE anything can crash */
     session_reset();
     log_kv("cr1", 1u);
+    log_flush();                             /* crash62 showed only cr0 on
+                                              * disk: cr1/cr2 were buffered,
+                                              * pinpointing nothing */
     s_label = ((void *(*)(void *))(uintptr_t)VENA(FW_LABEL_CREATE))(root);
     label_center(s_label);
     if (s_label != 0) {
         ((void (*)(void *, const char *))(uintptr_t)VENA(FW_LABEL_TEXT))(s_label, "BSVM");
     }
     log_kv("cr2", 1u);
+    log_flush();
     s_ok_init = 0;
     int rc = bsvm_load();
     log_kv("cr3", (uint32_t)(-rc));
